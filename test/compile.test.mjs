@@ -7,7 +7,7 @@ import { test } from "node:test";
 import {
   ALLOWED_CORES, ARDUINO_CLI_SHA256, ARDUINO_CLI_VERSION, CHECKSUMS_URL, CONSENT_QUESTION, CompileFailure, LIMITS,
   arduinoCliAsset, checksumFor, cliConfigText, collectImages, compileLoop, compileOne, coreInstalled, downloadFile,
-  extractCommand, makeConsent, realDeps, runCommand, safeFileName, validateJob
+  extractCommand, installedCoreVersion, makeConsent, realDeps, withHeartbeat, runCommand, safeFileName, validateJob
 } from "../src/compile.mjs";
 
 // 서버(vibe-forge apps/web/lib/firmware-shared.ts)가 ATOMS3 Lite에 보내는 일의 모양
@@ -30,6 +30,7 @@ function fakeWorld(opts = {}) {
   const removed = [];
   let cliReady = Boolean(opts.hasCli);
   let coreReady = Boolean(opts.hasCore);
+  let coreVersion = opts.installedVersion ?? "3.3.13";
   const cli = `/app/arduino/arduino-cli-${ARDUINO_CLI_VERSION}/arduino-cli`;
   const deps = {
     platform: "linux", arch: "x64", arduinoDir: "/app/arduino", cliConfig: "/app/arduino/arduino-cli.yaml",
@@ -51,9 +52,9 @@ function fakeWorld(opts = {}) {
       calls.push([cmd, ...args]);
       if (cmd !== cli) return { code: -1, stdout: "", stderr: "no such command" };
       if (args[0] === "version") return { code: cliReady ? 0 : 1, stdout: `arduino-cli  Version: ${ARDUINO_CLI_VERSION}`, stderr: "" };
-      if (args[0] === "core" && args[1] === "list") return { code: 0, stdout: coreReady ? coreListed : "{\"platforms\":[]}", stderr: "" };
+      if (args[0] === "core" && args[1] === "list") return { code: 0, stdout: coreReady ? JSON.stringify({ platforms: [{ id: "esp32:esp32", installed_version: coreVersion }] }) : "{\"platforms\":[]}", stderr: "" };
       if (args[0] === "core" && args[1] === "update-index") return { code: 0, stdout: "", stderr: "" };
-      if (args[0] === "core" && args[1] === "install") { coreReady = !opts.coreInstallFails; return opts.coreInstallFails ? { code: 1, stdout: "", stderr: "Error during install: 403 Forbidden" } : { code: 0, stdout: "", stderr: "" }; }
+      if (args[0] === "core" && args[1] === "install") { if (opts.installDelayMs) await new Promise((r) => setTimeout(r, opts.installDelayMs)); coreReady = !opts.coreInstallFails; coreVersion = args[2].split("@")[1] ?? "3.3.13"; return opts.coreInstallFails ? { code: 1, stdout: "", stderr: "Error during install: 403 Forbidden" } : { code: 0, stdout: "", stderr: "" }; }
       if (args[0] === "compile") {
         if (opts.compile) return opts.compile(options);
         const out = args[args.indexOf("--output-dir") + 1];
@@ -307,9 +308,51 @@ test("compile loop backs off on network errors and ends when stopped", async () 
   assert.equal(tries, 3);
 });
 
+test("coreVersion: installs that exact version, re-installs when a different one is there, and leaves a match alone", async () => {
+  const pinned = { ...job, coreVersion: "3.3.13" };
+  const fresh = fakeWorld({ hasCli: true });
+  assert.equal((await compileOne(pinned, fresh.deps)).ok, true);
+  assert.deepEqual(fresh.calls.find((c) => c[2] === "install").slice(1, 4), ["core", "install", "esp32:esp32@3.3.13"]);
+  const other = fakeWorld({ hasCli: true, hasCore: true, installedVersion: "3.3.8" });
+  assert.equal((await compileOne(pinned, other.deps)).ok, true);
+  assert.deepEqual(other.calls.find((c) => c[2] === "install").slice(1, 4), ["core", "install", "esp32:esp32@3.3.13"]);
+  assert.ok(other.said.some((t) => /3\.3\.13 버전에 맞춰져 있어요.*3\.3\.8 버전이라 3\.3\.13 버전으로 바꿔 설치해요/.test(t)));
+  const same = fakeWorld({ hasCli: true, hasCore: true, installedVersion: "3.3.13" });
+  await compileOne(pinned, same.deps);
+  assert.ok(!same.calls.some((c) => c[2] === "install" || c[0] === "consent"));
+  // 버전이 없으면(null 포함) 설치된 것을 그대로 쓰고, 없을 때는 색인의 최신을 받는다
+  const any = fakeWorld({ hasCli: true, hasCore: true, installedVersion: "3.3.8" });
+  await compileOne({ ...job, coreVersion: null }, any.deps);
+  assert.ok(!any.calls.some((c) => c[2] === "install"));
+  const latest = fakeWorld({ hasCli: true });
+  await compileOne(job, latest.deps);
+  assert.deepEqual(latest.calls.find((c) => c[2] === "install").slice(1, 4), ["core", "install", "esp32:esp32"]);
+  for (const v of ["latest", "3.3", "3.3.13-rc1", "3.3.13 --foo", "../3.3.1", 3.3, "", "1.2.3.4"]) assert.throws(() => validateJob({ ...job, coreVersion: v }), CompileFailure, String(v));
+  assert.equal(validateJob(pinned).coreVersion, "3.3.13");
+});
+
+test("sends a progress line every few minutes during a long core install, and stops after", async () => {
+  const w = fakeWorld({ hasCli: true, installDelayMs: 120 });
+  w.deps.heartbeatMs = 25;
+  const r = await compileOne({ ...job, coreVersion: "3.3.13" }, w.deps);
+  assert.equal(r.ok, true);
+  const beats = w.said.filter((t) => /보드 지원 파일을 설치하고 있어요\. 10~30분 걸릴 수 있어요 \(\d+분 지남\)/.test(t));
+  assert.ok(beats.length >= 2, String(beats.length));
+  const count = w.said.length;
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(w.said.length, count);
+});
+
+test("work that finishes quickly sends no progress line", async () => {
+  const said = [];
+  await withHeartbeat({ say: async (t) => said.push(t) }, () => "x", Promise.resolve(1));
+  assert.deepEqual(said, []);
+});
+
 test("coreInstalled reads both JSON shapes", () => {
   assert.equal(coreInstalled(coreListed, "esp32:esp32"), true);
   assert.equal(coreInstalled("[{\"id\":\"arduino:avr\",\"installed_version\":\"1.8.6\"}]", "esp32:esp32"), false);
   assert.equal(coreInstalled("not json", "esp32:esp32"), false);
+  assert.equal(installedCoreVersion("[{\"ID\":\"esp32:esp32\",\"Installed\":\"3.3.8\"}]", "esp32:esp32"), "3.3.8");
   assert.deepEqual(collectImages({ ...job, chip: "avr", layout: null }, ["/o/sam.ino.hex", "/o/sam.ino.elf"], null), [{ file: "/o/sam.ino.hex", name: "sam.ino.hex", offset: 0 }]);
 });

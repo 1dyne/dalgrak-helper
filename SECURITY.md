@@ -46,7 +46,7 @@
   - 주소: `https://downloads.arduino.cc/arduino-cli/arduino-cli_1.6.0_<OS>_<CPU>.<tar.gz|zip>`
   - 무결성: 앱 코드(`src/compile.mjs`의 `ARDUINO_CLI_SHA256`)에 운영체제별 SHA-256을 적어 두었습니다. 출처는 Arduino가 공개한 체크섬 파일 `https://downloads.arduino.cc/arduino-cli/1.6.0-checksums.txt`이며, GitHub 릴리스(`github.com/arduino/arduino-cli/releases/tag/v1.6.0`)의 같은 파일과 내용이 같음을 2026-12-01에 확인했습니다(사본: `test/arduino-cli-1.6.0-checksums.txt`).
   - 받을 때마다 ① 그 체크섬 파일을 다시 받아 앱에 적힌 값과 같은지, ② 내려받은 파일의 SHA-256이 그 값과 같은지 둘 다 확인합니다. 하나라도 다르면 풀지도 실행하지도 않고 지웁니다.
-- 보드 지원 파일(코어). 허용 목록에 있는 것만 받습니다: `esp32:esp32`(목록 주소 `https://espressif.github.io/arduino-esp32/package_esp32_index.json`), `arduino:avr`(Arduino 기본 목록), `rp2040:rp2040`(`https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`). 서버가 다른 코어나 다른 목록 주소를 보내면 거절합니다. 코어 안의 파일은 arduino-cli가 목록에 적힌 체크섬으로 확인합니다. 코어에는 컴파일러가 들어 있어서, 이 목록을 믿는다는 것은 Arduino와 Espressif(그리고 rp2040 코어 저자)를 믿는다는 뜻입니다.
+- 보드 지원 파일(코어). 허용 목록에 있는 것만 받습니다: `esp32:esp32`(목록 주소 `https://espressif.github.io/arduino-esp32/package_esp32_index.json`), `arduino:avr`(Arduino 기본 목록), `rp2040:rp2040`(`https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`). 서버가 다른 코어나 다른 목록 주소를 보내면 거절합니다. 서버가 코어 버전(숫자.숫자.숫자만)을 정해 보내면 그 버전으로 설치하고, 다른 버전이 깔려 있으면 한 줄로 알리고 그 버전으로 바꿔 설치합니다. 코어 안의 파일은 arduino-cli가 목록에 적힌 체크섬으로 확인합니다. 코어에는 컴파일러가 들어 있어서, 이 목록을 믿는다는 것은 Arduino와 Espressif(그리고 rp2040 코어 저자)를 믿는다는 뜻입니다.
 - 라이브러리는 자동으로 받지 않습니다. 없으면 컴파일 오류를 그대로 화면에 돌려줍니다.
 
 **어디에 두나요**: 모두 위 폴더의 `arduino/` 안입니다. 시스템 PATH에 넣지 않고, 이미 깔린 Arduino IDE·arduino-cli와 그 설정(`~/.arduino15`, `Documents/Arduino`)을 읽거나 고치지 않습니다(이 앱 전용 설정 파일을 써서 폴더를 모두 `arduino/` 안으로 돌립니다).

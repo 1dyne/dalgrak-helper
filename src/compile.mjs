@@ -126,6 +126,8 @@ export function validateJob(job) {
   if (!Object.hasOwn(ALLOWED_CORES, job.core)) throw new CompileFailure(`이 보드 지원 파일(${job.core})은 연결 앱이 아직 설치하지 않아요.`, "core_not_allowed");
   const coreUrl = job.coreUrl ?? null;
   if (coreUrl !== ALLOWED_CORES[job.core]) bad("보드 매니저 주소");
+  const coreVersion = job.coreVersion ?? null;
+  if (coreVersion !== null && (typeof coreVersion !== "string" || !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(coreVersion))) bad("코어 버전");
   if (!CHIPS.has(job.chip)) bad("칩 종류");
   if (typeof job.sketchName !== "string" || !/^[A-Za-z0-9_]{1,63}$/.test(job.sketchName)) bad("스케치 이름");
   let layout = null;
@@ -148,7 +150,7 @@ export function validateJob(job) {
   }
   if (bytes > LIMITS.sketchBytes) bad("소스가 너무 큼");
   if (!seen.has(`${job.sketchName.toLowerCase()}.ino`)) bad("주 .ino 파일이 없음");
-  return { id: job.id, fqbn: job.fqbn, core: job.core, coreUrl, chip: job.chip, layout, sketchName: job.sketchName, files: job.files.map((f) => ({ name: f.name, content: f.content })) };
+  return { id: job.id, fqbn: job.fqbn, core: job.core, coreUrl, coreVersion, chip: job.chip, layout, sketchName: job.sketchName, files: job.files.map((f) => ({ name: f.name, content: f.content })) };
 }
 
 // ─── arduino-cli 준비 ───────────────────────────────────────────────
@@ -204,7 +206,7 @@ export async function ensureArduinoCli(deps) {
   await deps.mkdir(staging);
   const archive = join(staging, asset.name);
   try {
-    const actual = await deps.download(asset.url, archive);
+    const actual = await withHeartbeat(deps, (m) => `펌웨어를 만들 도구를 내려받고 있어요 (${m}분 지남).`, deps.download(asset.url, archive));
     if (actual !== expected) throw new CompileFailure("내려받은 arduino-cli의 지문(SHA-256)이 Arduino가 공개한 값과 달라서 실행하지 않고 지웠어요. 인터넷 연결을 확인하고 다시 눌러 주세요.", "checksum_mismatch");
     const unpacked = join(staging, "unpacked");
     await deps.mkdir(unpacked);
@@ -223,27 +225,44 @@ export async function ensureArduinoCli(deps) {
   return cli;
 }
 
-/** `core list --format json`의 모양은 버전마다 조금 다르다(배열 또는 {platforms:[…]}) */
-export function coreInstalled(stdout, core) {
+/** `core list --format json`에서 그 코어의 설치된 버전. 없으면 null. 모양은 버전마다 조금 다르다(배열 또는 {platforms:[…]}) */
+export function installedCoreVersion(stdout, core) {
   try {
     const parsed = JSON.parse(stdout || "null");
     const items = Array.isArray(parsed) ? parsed : parsed?.platforms ?? [];
-    return items.some((p) => (p.id ?? p.ID) === core && (p.installed_version ?? p.installed ?? p.Installed));
-  } catch { return false; }
+    const found = items.find((p) => (p.id ?? p.ID) === core);
+    const version = found?.installed_version ?? found?.installed ?? found?.Installed;
+    return version ? String(version) : null;
+  } catch { return null; }
 }
+export const coreInstalled = (stdout, core) => installedCoreVersion(stdout, core) !== null;
 
 const urlArgs = (coreUrl) => (coreUrl ? ["--additional-urls", coreUrl] : []);
 const CORE_SIZE = { "esp32:esp32": "ESP32는 1GB 넘게 내려받고, 설치하면 2~3GB를 차지해요. 인터넷 속도에 따라 10~30분", "arduino:avr": "약 150MB, 몇 분", "rp2040:rp2040": "수백 MB, 5~15분" };
 
-/** 보드 지원 파일(코어)이 설치돼 있게 한다. 새로 설치했으면 true */
+/**
+ * 오래 걸리는 일을 하는 동안 몇 분마다 한 줄씩 소식을 보낸다. 서버는 마지막 소식 뒤 10분 조용하면 멈춘 것으로 본다.
+ * text(분) → 보낼 글
+ */
+export async function withHeartbeat(deps, text, work) {
+  const every = deps.heartbeatMs ?? 150_000;
+  const started = Date.now();
+  const timer = setInterval(() => { void Promise.resolve(deps.say(text(Math.max(1, Math.round((Date.now() - started) / 60_000))))).catch(() => {}); }, every);
+  try { return await work; } finally { clearInterval(timer); }
+}
+
+/** 보드 지원 파일(코어)이 설치돼 있게 한다. job.coreVersion이 있으면 그 버전으로 맞춘다. 새로 설치했으면 true */
 export async function ensureCore(cli, job, deps) {
   const list = await deps.run(cli, ["core", "list", "--format", "json", ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.coreList });
-  if (list.code === 0 && coreInstalled(list.stdout, job.core)) return false;
+  const installed = list.code === 0 ? installedCoreVersion(list.stdout, job.core) : null;
+  if (installed && (!job.coreVersion || installed === job.coreVersion)) return false;
   if (!(await deps.consent(deps.say))) throw new CompileFailure("보드 지원 파일 내려받기를 허락하지 않으셨어요. 쓰려면 'dalgrak-helper compile on'을 실행하고 다시 눌러 주세요.", "consent_denied");
-  await deps.say(`보드 지원 파일(${job.core})이 없어서 처음 한 번 설치해요. 크기가 커요(${CORE_SIZE[job.core] ?? "수백 MB, 몇 분"} 걸려요). 연결 앱 창을 닫지 말고 기다려 주세요.`);
-  const idx = await deps.run(cli, ["core", "update-index", ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.updateIndex });
+  const target = job.coreVersion ? `${job.core}@${job.coreVersion}` : job.core;
+  if (installed) await deps.say(`이 펌웨어는 보드 지원 파일 ${job.core} ${job.coreVersion} 버전에 맞춰져 있어요. 지금 설치된 것은 ${installed} 버전이라 ${job.coreVersion} 버전으로 바꿔 설치해요(${CORE_SIZE[job.core] ?? "수백 MB, 몇 분"} 걸릴 수 있어요).`);
+  else await deps.say(`보드 지원 파일(${target})이 없어서 처음 한 번 설치해요. 크기가 커요(${CORE_SIZE[job.core] ?? "수백 MB, 몇 분"} 걸려요). 연결 앱 창을 닫지 말고 기다려 주세요.`);
+  const idx = await withHeartbeat(deps, (m) => `보드 목록을 받고 있어요 (${m}분 지남).`, deps.run(cli, ["core", "update-index", ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.updateIndex }));
   if (idx.code !== 0) throw new CompileFailure(`보드 목록을 받지 못했어요: ${tail(idx)}`, "index_failed");
-  const inst = await deps.run(cli, ["core", "install", job.core, ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.coreInstall });
+  const inst = await withHeartbeat(deps, (m) => `보드 지원 파일을 설치하고 있어요. 10~30분 걸릴 수 있어요 (${m}분 지남).`, deps.run(cli, ["core", "install", target, ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.coreInstall }));
   if (inst.code !== 0) throw new CompileFailure(inst.timedOut ? "보드 지원 파일 설치가 너무 오래 걸려 멈췄어요. 인터넷 연결을 확인하고 다시 눌러 주세요." : `보드 지원 파일을 설치하지 못했어요: ${tail(inst)}`, "core_install_failed");
   await deps.say("보드 지원 파일을 설치했어요. 다음부터는 바로 컴파일해요.");
   return true;
@@ -317,7 +336,7 @@ export async function compileOne(rawJob, deps) {
     const out = join(work, "out");
     const build = join(work, "build");
     // 라이브러리는 자동으로 설치하지 않는다(이름이 같은 다른 라이브러리를 잘못 받을 수 있어서). 없으면 오류를 그대로 돌려준다.
-    const r = await deps.run(cli, ["compile", `--fqbn=${job.fqbn}`, "--build-path", build, "--output-dir", out, ...urlArgs(job.coreUrl), ...base(deps), sketchDir], { timeoutMs: TIMEOUTS.compile, cwd: work });
+    const r = await withHeartbeat(deps, (m) => `컴파일하고 있어요 (${m}분 지남).`, deps.run(cli, ["compile", `--fqbn=${job.fqbn}`, "--build-path", build, "--output-dir", out, ...urlArgs(job.coreUrl), ...base(deps), sketchDir], { timeoutMs: TIMEOUTS.compile, cwd: work }));
     const log = clip(`${r.stdout}\n${r.stderr}`.trim());
     if (r.timedOut) return { ok: false, log: clip(`error: 컴파일이 ${TIMEOUTS.compile / 60_000}분을 넘겨 멈췄어요.\n${log}`), images: [] };
     if (r.code !== 0) return { ok: false, log, images: [] };
