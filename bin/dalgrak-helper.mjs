@@ -9,6 +9,7 @@ import { APP_NAME, autostartFile, removeFile, shortcutFile, writeFile } from "..
 import { INSTALL_HINT } from "../src/codex.mjs";
 import { configDir, read as readSetting, storageKind, write as writeSetting } from "../src/store.mjs";
 import { webReadOn } from "../src/claude-code.mjs";
+import { compileSetting, startCompiling } from "../src/compile-runner.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const say = (text = "") => console.log(text);
@@ -26,6 +27,8 @@ const HELP = `${APP_NAME} ${version}
                                    답을 만드는 방식을 정해요. codex는 내 컴퓨터에서 코드·파일 작업을 해요
   dalgrak-helper install-shortcut  바탕화면에 두 번 눌러 켜는 바로가기를 만들어요
   dalgrak-helper autostart <on|off> 컴퓨터에 로그인할 때 함께 켜지게 하거나 꺼요
+  dalgrak-helper compile on|off    화면의 "펌웨어 만들기"를 이 컴퓨터에서 할지 (처음 쓸 때 한 번 물어요)
+  dalgrak-helper --no-compile      이번에는 펌웨어 만들기 없이 대화만 이어요
   dalgrak-helper logout            ChatGPT와 달그락 연결을 모두 끊어요
 
 로그인 정보는 이 컴퓨터의 ${configDir()} 에만 저장돼요.`;
@@ -51,7 +54,9 @@ async function ensureLogins({ wantChatgpt = false } = {}) {
 }
 
 async function main() {
-  const [command = "start", argument] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  const noCompile = argv.includes("--no-compile") || process.env.DALGRAK_COMPILE === "off";
+  const [command = "start", argument] = argv.filter((a) => a !== "--no-compile");
   if (["help", "--help", "-h"].includes(command)) return say(HELP);
   if (command === "status") {
     const d = dalgrak.link(); const o = openai.account();
@@ -61,6 +66,8 @@ async function main() {
     say(`찾은 웹 페이지 직접 열기: ${webReadOn() ? "켜짐" : "꺼짐 (검색만 해요. 켜려면 dalgrak-helper web on)"}`);
     say(`Claude Code: ${claudeAvailable() ? "이 컴퓨터에 있어요 (화면에서 Claude 모델을 고르면 내 Claude 구독으로 답해요)" : "없음"}`);
     say(`ChatGPT: ${openai.planEnabled(o) ? `연결됨${o.email ? ` (${o.email})` : ""} · 요금제 사용 허용` : "연결 안 됨"}`);
+    const c = compileSetting();
+    say(`펌웨어 만들기: ${c === "on" ? "켜짐 (도구 내려받기 허락함)" : c === "off" ? "꺼짐 (켜려면 dalgrak-helper compile on)" : "처음 쓸 때 물어요"}`);
     return;
   }
   if (command === "engine") {
@@ -93,6 +100,11 @@ async function main() {
     writeSetting("settings.json", { ...(readSetting("settings.json") ?? {}), webRead: argument === "on" });
     return say(argument === "on" ? "이제 Claude가 검색에서 찾은 페이지를 직접 열어 읽을 수 있어요. 바깥 글에 속아 엉뚱한 일을 할 위험이 조금 늘어요. 끄려면: dalgrak-helper web off" : "이제 검색만 하고 페이지를 직접 열지는 않아요.");
   }
+  if (command === "compile") {
+    if (argument !== "on" && argument !== "off") throw new Error("이렇게 써주세요: dalgrak-helper compile on 또는 dalgrak-helper compile off");
+    writeSetting("settings.json", { ...(readSetting("settings.json") ?? {}), compile: argument });
+    return say(argument === "on" ? "화면에서 '펌웨어 만들기'를 누르면 이 컴퓨터에서 만들어요. 처음 한 번 arduino-cli(약 20MB)와 보드 지원 파일(ESP32는 1GB 넘게)을 이 앱의 폴더에 내려받아요." : "이 컴퓨터에서는 펌웨어를 만들지 않아요. 화면에서 누르면 꺼 두었다고 알려 드려요. 켜려면: dalgrak-helper compile on");
+  }
   if (command === "connect") {
     if (argument !== "chatgpt") throw new Error("이렇게 써주세요: dalgrak-helper connect chatgpt");
     await ensureLogins({ wantChatgpt: true });
@@ -113,7 +125,12 @@ async function main() {
   await ensureLogins();
   const stop = new AbortController();
   process.on("SIGINT", () => { say("\n연결 앱을 꺼요. 다시 켜면 이어서 대화할 수 있어요."); stop.abort(); process.exit(0); });
-  await serve({ version, log: (line) => say(`[${new Date().toLocaleTimeString()}] ${line}`), signal: stop.signal });
+  const log = (line) => say(`[${new Date().toLocaleTimeString()}] ${line}`);
+  // 펌웨어 컴파일은 대화와 나란히 따로 돈다(답을 만드는 동안에도 컴파일할 수 있게).
+  const compiling = noCompile ? null : startCompiling({ log, signal: stop.signal });
+  if (noCompile) log("이번에는 펌웨어 만들기 없이 대화만 이어요(--no-compile).");
+  try { await serve({ version, log, signal: stop.signal }); }
+  finally { stop.abort(); await compiling; }
 }
 
 main().catch((error) => { console.error(error?.message ?? "알 수 없는 오류가 났어요."); process.exitCode = 1; });
