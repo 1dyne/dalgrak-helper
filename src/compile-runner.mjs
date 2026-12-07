@@ -1,0 +1,32 @@
+import { join } from "node:path";
+import { askYesNo, interactive } from "./approvals.mjs";
+import * as dalgrak from "./dalgrak.mjs";
+import { configDir, read, write } from "./store.mjs";
+import { compileLoop, makeConsent, realDeps } from "./compile.mjs";
+
+// 컴파일 고리를 연결 앱의 진짜 부품(달그락 로그인, 설정 파일, 터미널 질문)에 잇는다.
+// 컴파일 자체는 compile.mjs에 있다.
+
+/** "on" = 도구 내려받기 허락함, "off" = 쓰지 않음, undefined = 아직 묻지 않음 */
+export const compileSetting = () => read("settings.json")?.compile;
+const setCompile = (value) => write("settings.json", { ...(read("settings.json") ?? {}), compile: value });
+
+/** 이 앱 전용 arduino 폴더. 도구·보드 지원 파일·설정이 모두 여기에만 있다 */
+export const arduinoDir = () => join(configDir(), "arduino");
+
+/** 서버에 보내는 함수. 연결 앱의 달그락 OAuth 토큰을 그대로 쓴다 */
+const api = {
+  post: (path, body, { signal } = {}) => dalgrak.call(path, body, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000) })
+};
+
+/** 이 앱의 진짜 컴파일 부품: 도구 내려받기 동의(처음 한 번 묻고 기억), 이 앱 전용 arduino 폴더. 코드 작업의 bench도 같은 것을 쓴다 */
+export function compileDeps({ log = () => {} } = {}) {
+  // 터미널 질문은 approvals.mjs의 한 줄 서기를 쓴다(코딩 확인과 겹쳐 묻지 않게).
+  const consent = makeConsent({ read: compileSetting, write: setCompile, ask: askYesNo, interactive });
+  return { ...realDeps({ arduinoDir: arduinoDir(), consent, log }), disabled: () => compileSetting() === "off" };
+}
+
+/** 컴파일 고리를 시작한다. 끝나면(신호가 오면) 풀리는 Promise를 돌려준다 */
+export function startCompiling({ log, signal }) {
+  return compileLoop(api, compileDeps({ log }), { signal, log }).catch((error) => log(`펌웨어 만들기를 멈췄어요: ${error?.message ?? error}`));
+}

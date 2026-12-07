@@ -1,21 +1,34 @@
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TurnError } from "./agent.mjs";
-import { read } from "./store.mjs";
+import { sha256 } from "./approvals.mjs";
+import { BENCH_TITLES, PERMISSION_TOOL } from "./bench.mjs";
+import { claudeFeatures, codingTools } from "./guard.mjs";
+import { binPath, winArg } from "./launchers.mjs";
+import { read, write } from "./store.mjs";
 
 // Claude Code 엔진: 이 컴퓨터에 깔려 있고 사용자가 직접 로그인해 둔 Claude Code를
 // 화면 없는 모드(claude -p)로 실행해 한 턴의 답을 받는다.
 //
 // 이 앱은 Claude Code를 고치지 않고, Claude 로그인에 관여하지 않으며, 로그인 정보를
-// 읽지도 않는다. 하는 일은 셋뿐이다: 달그락의 규칙을 덧붙이고(--append-system-prompt-file),
-// 달그락 도구를 MCP로 꽂고(--mcp-config), 사용자의 말을 넘긴다. 답은 사용자의 Claude
-// 구독으로 Claude Code가 만든다.
+// 읽지도 않는다. 달그락의 규칙을 덧붙이고(--append-system-prompt-file), 달그락 도구를 MCP로
+// 꽂고(--mcp-config), 사용자의 말을 넘긴다. 답은 사용자의 Claude 구독으로 Claude Code가 만든다.
 //
-// 대화·설계 전용이라 Claude Code의 기본 도구 가운데 웹 검색·웹 읽기만 남기고(--tools),
-// 파일 쓰기와 명령 실행은 끈다. 그래서 이 방식은 사용자의 컴퓨터에서 아무것도 바꾸지 않는다.
-// 검색은 부품의 실제 가격·재고·배송, 도면 치수, 근처 메이커스페이스를 찾는 데 쓴다.
+// 두 가지 방식이 있다.
+//   대화·설계: 임시 폴더에서 한 턴. 기본 도구는 웹 검색(·웹 읽기)만 남기고(--tools) 파일 쓰기와
+//     명령 실행은 없다. 이 컴퓨터에서 아무것도 바꾸지 않는다. 사용자가 코딩 권한을 열지 않았으면 늘 이쪽이다.
+//   코드 작업: 사용자가 연결 앱에서 코딩 권한을 연 뒤, 프로젝트가 열려 있을 때. 프로젝트 작업 폴더를
+//     현재 폴더로 두고 파일 도구와 Bash를 연다. 울타리는 guard.mjs(권한 설정)와 bench.mjs(사람 확인)에 있다.
+//     대화는 Claude Code의 세션 이어 가기(--resume)로 잇는다.
+//
+// 코드 작업에 쓰는 옵션은 설치된 CLI(2.1.337)의 `claude --help`와 공식 문서(code.claude.com/docs:
+// cli-reference, headless, permissions, permission-modes, sandboxing, settings-reference, errors)에서 확인했다:
+//   --tools / --allowedTools / --permission-mode acceptEdits / --settings <파일> / --setting-sources user /
+//   --permission-prompt-tool mcp__bench__ask_permission / --permission-prompts none(v2.1.259+) /
+//   --session-id <uuid> / --resume <id>
 
 export const CLAUDE_PREFIX = "claude:";
 export const CLAUDE_MODELS = [
@@ -33,7 +46,7 @@ export const isClaudeModel = (slug) => typeof slug === "string" && slug.startsWi
 const bin = () => process.env.DALGRAK_CLAUDE_BIN || "claude";
 const windows = process.platform === "win32";
 // 윈도우의 claude는 .cmd라 셸을 거쳐야 실행된다. 셸을 거칠 때는 빈 값과 공백을 따옴표로 지킨다.
-const quote = (args) => args.map((a) => (a === "" || /[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a));
+const quote = (args) => args.map(winArg);
 // 셸을 거칠 때는 명령과 인자를 한 줄로 만들어 넘긴다(인자를 따로 주면 Node가 경고를 찍는다).
 const launch = (args) => (windows ? [`${bin()} ${quote(args).join(" ")}`, []] : [bin(), args]);
 
@@ -43,11 +56,24 @@ export function claudeAvailable(spawnSyncImpl = spawnSync) {
   catch { return false; }
 }
 
-/** 지난 대화를 한 덩어리 글로. Claude Code에는 매번 새 대화로 넘기고 맥락은 달그락 기록에서 준다 */
+let features = null;
+/** 설치된 Claude Code가 아는 옵션(`claude --help`를 한 번 읽어 기억한다) */
+export function installedFeatures(spawnSyncImpl = spawnSync) {
+  if (features && spawnSyncImpl === spawnSync) return features;
+  let text = "";
+  try { const [command, rest] = launch(["--help"]); text = String(spawnSyncImpl(command, rest, { encoding: "utf8", timeout: 20_000, shell: windows, windowsHide: true }).stdout ?? ""); } catch { /* 모르는 것으로 둔다 */ }
+  const found = claudeFeatures(text);
+  if (spawnSyncImpl === spawnSync) features = found;
+  return found;
+}
+
+const line = (m) => `${m.role === "user" ? "사용자" : m.agent ? `달그락(${m.agent})` : "달그락"}: ${m.text}`;
+const photosNote = (job) => ((job.images ?? []).length ? "\n\n(사용자가 사진을 함께 보냈지만 이 방식에서는 아직 사진을 볼 수 없어요. 사진 내용이 필요하면 글로 설명해 달라고 해주세요.)" : "");
+
+/** 지난 대화를 한 덩어리 글로. 새 대화로 넘길 때 맥락은 달그락 기록에서 준다 */
 export function promptOf(job) {
-  const history = (job.history ?? []).map((m) => `${m.role === "user" ? "사용자" : m.agent ? `달그락(${m.agent})` : "달그락"}: ${m.text}`).join("\n\n");
-  const photos = (job.images ?? []).length ? "\n\n(사용자가 사진을 함께 보냈지만 이 방식에서는 아직 사진을 볼 수 없어요. 사진 내용이 필요하면 글로 설명해 달라고 해주세요.)" : "";
-  return `${history ? `# 지금까지의 대화\n${history}\n\n# 사용자의 이번 말\n` : ""}${job.text}${photos}`;
+  const history = (job.history ?? []).map(line).join("\n\n");
+  return `${history ? `# 지금까지의 대화\n${history}\n\n# 사용자의 이번 말\n` : ""}${job.text}${photosNote(job)}`;
 }
 
 export function claudeArgs({ model, promptFile, mcpFile }) {
@@ -55,61 +81,160 @@ export function claudeArgs({ model, promptFile, mcpFile }) {
   return ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--append-system-prompt-file", promptFile, "--mcp-config", mcpFile, "--strict-mcp-config", "--tools", webTools(), "--allowedTools", `mcp__dalgrak,${webTools()}`, "--no-session-persistence", ...(alias && alias !== "default" ? ["--model", alias] : [])];
 }
 
-const TURN_TIMEOUT_MS = 20 * 60_000;
-
 /**
- * Claude Code로 한 턴을 한다. 끝난 답의 글을 돌려준다.
- * 글이 나오기 전에 실패하면 error.streamed가 비어 있다.
+ * 코드 작업 턴의 옵션.
+ * - 파일 고치기는 작업 폴더 안에서만 묻지 않고 한다(acceptEdits). 그 밖에 허락이 필요한 일은
+ *   연결 앱 창에서 사람에게 묻거나(--permission-prompt-tool), 물을 사람이 없으면 거절한다.
+ * - 사용자 설정(~/.claude/settings.json)은 읽되, 작업 폴더 안의 .claude/ 설정은 읽지 않는다(--setting-sources user):
+ *   AI가 작업 폴더에 설정 파일을 만들어 자기 권한을 넓히는 길을 막는다.
  */
-export async function runClaudeTurn({ job, model, instructions, server, getDalgrakToken, toolTitles = new Map(), onDelta, onStatus, spawnImpl = spawn, signal }) {
-  // 지침과 달그락 연결 정보는 명령줄에 싣지 않는다(길이 제한, 그리고 다른 프로그램이 명령줄을 볼 수 있다).
-  // 나만 읽을 수 있는 임시 파일로 건네고, 턴이 끝나면 지운다.
-  const dir = mkdtempSync(join(tmpdir(), "dalgrak-claude-"));
-  const promptFile = join(dir, "instructions.md"); const mcpFile = join(dir, "mcp.json");
-  writeFileSync(promptFile, `${instructions}\n\n# 이 대화의 작업 방식\n- 달그락 대장간 도구(mcp__dalgrak__…)와 웹 검색만 쓸 수 있어요. 이 컴퓨터의 파일을 읽거나 고치거나 명령을 실행하지 않아요.\n- 설계 결과는 말로만 하지 말고 반드시 달그락 도구로 기록해요.`, { mode: 0o600 });
-  writeFileSync(mcpFile, JSON.stringify({ mcpServers: { dalgrak: { type: "http", url: `${server}/api/mcp`, headers: { Authorization: `Bearer ${await getDalgrakToken()}` } } } }), { mode: 0o600 });
+export function claudeCodingArgs({ model, promptFile, mcpFile, settingsFile, sessionId, resume, canAsk, features: known = {}, platform = process.platform }) {
+  const alias = String(model ?? "").slice(CLAUDE_PREFIX.length);
+  return [
+    "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+    "--append-system-prompt-file", promptFile, "--mcp-config", mcpFile, "--strict-mcp-config",
+    "--tools", codingTools({ platform, web: webTools() }),
+    "--allowedTools", `mcp__dalgrak,mcp__bench,${webTools()}`,
+    "--permission-mode", "acceptEdits",
+    "--settings", settingsFile, "--setting-sources", "user",
+    ...(canAsk ? ["--permission-prompt-tool", `mcp__bench__${PERMISSION_TOOL.name}`] : known.permissionPrompts ? ["--permission-prompts", "none"] : []),
+    ...(resume ? ["--resume", sessionId] : ["--session-id", sessionId]),
+    ...(alias && alias !== "default" ? ["--model", alias] : [])
+  ];
+}
+
+// ── 세션 이어 가기 ───────────────────────────────────────────────────────────
+// 코드 작업에서는 기록을 매번 붙여 넣지 않고 Claude Code의 세션을 이어 간다. 이유:
+//   정확성: 붙여 넣는 기록에는 말만 있고 Claude가 읽은 파일·돌린 명령의 결과가 없다. 세션에는 다 있다.
+//   비용: 이어 가면 앞부분이 프롬프트 캐시에서 읽힌다. 붙여 넣으면 매 턴 새 대화라 지침·도구 설명을 다시 쓴다.
+// 세션 기록은 Claude Code가 자기 폴더(~/.claude/projects/…)에 둔다. 이 앱은 세션 ID만 기억한다.
+// 달그락 쪽에서 그 사이에 오간 말(다른 기기, 커넥터)은 이번 말 앞에 붙여 준다.
+
+const SESSIONS_FILE = "claude-sessions.json";
+const sessionKey = (job) => `${job.projectId ?? "none"}:${job.channel ?? "main"}`;
+const mark = (text) => sha256(String(text ?? "").trim().slice(0, 200));
+export const savedSession = (job) => read(SESSIONS_FILE)?.[sessionKey(job)] ?? null;
+export function saveSession(job, value) {
+  const all = read(SESSIONS_FILE) ?? {};
+  if (value) all[sessionKey(job)] = value; else delete all[sessionKey(job)];
+  write(SESSIONS_FILE, all);
+}
+
+/** 이어 가는 세션에 넘길 말: (설계가 바뀌었으면 그 알림) + 그 사이 달그락에서 오간 말 + 이번 말 */
+export function resumePrompt(job, saved, note = "") {
+  const history = job.history ?? [];
+  const at = history.findLastIndex((m) => m.role !== "user" && mark(m.text) === saved?.last);
+  const between = (at >= 0 ? history.slice(at + 1) : history.slice(-6)).filter((m) => m.text?.trim());
+  const heading = at >= 0 ? "# 그 사이 달그락 대장간에서 오간 말" : "# 최근 달그락 대장간의 대화 (이미 아는 내용일 수 있어요)";
+  return [note, between.length ? `${heading}\n${between.map((m) => line({ ...m, text: String(m.text).slice(0, 2000) })).join("\n\n")}` : "", `${note || between.length ? "# 사용자의 이번 말\n" : ""}${job.text}${photosNote(job)}`].filter(Boolean).join("\n\n");
+}
+
+const TURN_TIMEOUT_MS = 20 * 60_000;
+const CODING_TIMEOUT_MS = 60 * 60_000;
+const TOOL_STATUS = { WebSearch: "웹에서 찾아보는 중", WebFetch: "찾은 페이지를 읽는 중", Bash: "명령을 실행하는 중", PowerShell: "명령을 실행하는 중", Read: "파일을 읽는 중", Write: "파일을 만드는 중", Edit: "파일을 고치는 중", Glob: "파일을 찾는 중", Grep: "파일에서 찾는 중" };
+
+/** claude를 한 번 실행해 끝까지 읽는다 */
+async function runOnce({ args, cwd, stdin, env = process.env, toolTitles, onDelta, onStatus, spawnImpl, signal, timeoutMs, activity = null }) {
   let streamed = ""; let result = null; let stderr = ""; let timer;
   try {
-    const [command, rest] = launch(claudeArgs({ model, promptFile, mcpFile }));
-    const child = spawnImpl(command, rest, { cwd: dir, env: process.env, stdio: ["pipe", "pipe", "pipe"], shell: windows, windowsHide: true });
+    const [command, rest] = launch(args);
+    const child = spawnImpl(command, rest, { cwd, env, stdio: ["pipe", "pipe", "pipe"], shell: windows, windowsHide: true });
     const abort = () => { try { child.kill(); } catch { /* 이미 꺼짐 */ } };
     signal?.addEventListener("abort", abort, { once: true });
     const exit = new Promise((resolve, reject) => { child.on("error", reject); child.on("exit", (code) => resolve(code)); });
     child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
     child.stdin.on("error", () => {});
-    child.stdin.end(promptOf(job));
+    child.stdin.end(stdin);
     let buffer = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
       buffer += chunk;
       let index;
       while ((index = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, index).trim(); buffer = buffer.slice(index + 1);
-        if (!line) continue;
-        let message; try { message = JSON.parse(line); } catch { continue; }
+        const text = buffer.slice(0, index).trim(); buffer = buffer.slice(index + 1);
+        if (!text) continue;
+        let message; try { message = JSON.parse(text); } catch { continue; }
         if (message.type === "stream_event" && !message.parent_tool_use_id) {
           const event = message.event;
           if (event?.type === "content_block_delta" && event.delta?.type === "text_delta" && event.delta.text) { streamed += event.delta.text; onDelta(event.delta.text); }
-          else if (event?.type === "content_block_start" && event.content_block?.type === "tool_use") { const name = String(event.content_block.name ?? "").replace(/^mcp__dalgrak__/, ""); onStatus(name === "WebSearch" ? "웹에서 찾아보는 중" : name === "WebFetch" ? "찾은 페이지를 읽는 중" : toolTitles.get(name) ?? name); }
+          else if (event?.type === "content_block_start" && event.content_block?.type === "tool_use") { const raw = String(event.content_block.name ?? ""); const name = raw.replace(/^mcp__(dalgrak|bench)__/, ""); if (name !== PERMISSION_TOOL.name) onStatus(TOOL_STATUS[name] ?? toolTitles.get(name) ?? BENCH_TITLES.get(name) ?? name); }
           else if (event?.type === "message_start" && streamed && !streamed.endsWith("\n\n")) { streamed += "\n\n"; onDelta("\n\n"); }
+        } else if (message.type === "assistant" && activity) {
+          // 끝난 도구 호출: 무엇을 실행했는지 턴의 기록에 남긴다.
+          for (const block of message.message?.content ?? []) {
+            if (block?.type !== "tool_use") continue;
+            const name = String(block.name ?? "");
+            if ((name === "Bash" || name === "PowerShell") && typeof block.input?.command === "string") activity.commands.push({ command: block.input.command, by: "ai" });
+            else if (["Write", "Edit", "NotebookEdit"].includes(name) && typeof (block.input?.file_path ?? block.input?.notebook_path) === "string") activity.edits.add(block.input.file_path ?? block.input.notebook_path);
+            else if (name.startsWith("mcp__dalgrak__")) activity.dalgrakTools.push(name.slice("mcp__dalgrak__".length));
+          }
         } else if (message.type === "result") result = message;
       }
     });
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => { abort(); reject(new TurnError("claude_timeout", "Claude Code의 답이 너무 오래 걸려 멈췄어요. 일을 나누어 다시 말해주세요.")); }, TURN_TIMEOUT_MS); });
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => { abort(); reject(new TurnError("claude_timeout", "Claude Code의 답이 너무 오래 걸려 멈췄어요. 일을 나누어 다시 말해주세요.")); }, timeoutMs); });
     const code = await Promise.race([exit, timeout]).catch((error) => { throw error?.code === "ENOENT" ? new TurnError("claude_missing", INSTALL_HINT) : error; }).finally(() => signal?.removeEventListener("abort", abort));
     if (!result || result.is_error || result.subtype !== "success") {
-      const detail = String(result?.result ?? stderr).trim();
+      const detail = String(result?.result ?? (result?.errors ?? []).join(" ") ?? "").trim() || stderr.trim();
       // 무엇 때문인지 짐작만으로 단정하지 않는다. Claude Code가 한 말을 그대로 덧붙여, 다른 원인일 때 알아볼 수 있게 한다.
       const said = detail ? ` (Claude Code의 말: ${detail.replace(/\s+/g, " ").slice(0, 200)})` : "";
+      if (/no conversation found|session.{0,40}(not found|does not exist|already in use)/i.test(detail)) throw new TurnError("claude_session_lost", `Claude Code가 지난 대화를 찾지 못했어요.${said}`);
       if (/\/login|not logged in|invalid api key|authentication_error|oauth token|please log ?in|unauthorized/i.test(detail)) throw new TurnError("claude_signed_out", `Claude Code에 로그인돼 있지 않아요. 내 컴퓨터의 터미널에서 \`claude\`를 실행해 로그인한 뒤 다시 보내주세요.${said}`);
       if (/usage limit|rate limit|quota|overloaded/i.test(detail)) throw new TurnError("claude_usage", `Claude 구독의 사용 한도에 닿았거나 잠시 붐벼요. 조금 뒤에 다시 보내주세요.${said}`);
+      if (/unknown option|unknown argument/i.test(detail)) throw new TurnError("claude_old", `설치된 Claude Code가 이 앱이 쓰는 옵션을 모르는 버전이에요. Claude Code를 최신으로 올린 뒤 다시 보내주세요.${said}`);
       throw new TurnError("claude_failed", `Claude Code가 답을 끝내지 못했어요${detail ? ` (${detail.slice(0, 160)})` : code ? ` (종료 코드 ${code})` : ""}.`);
     }
-    return streamed.trim() || String(result.result ?? "").trim();
+    // 허락을 받지 못해 하지 않은 도구 호출 (문서: 결과 메시지의 permission_denials)
+    if (activity) for (const denied of result.permission_denials ?? []) {
+      const what = denied?.tool_name === "Bash" || denied?.tool_name === "PowerShell" ? String(denied.tool_input?.command ?? "") : `${denied?.tool_name ?? "도구"} ${String(denied?.tool_input?.file_path ?? denied?.tool_input?.path ?? "").slice(0, 200)}`.trim();
+      if (what && !activity.denied.some((d) => d.what === what)) activity.denied.push({ what, why: "허락을 받지 못해 하지 않았어요" });
+    }
+    return { text: streamed.trim() || String(result.result ?? "").trim(), sessionId: typeof result.session_id === "string" ? result.session_id : null };
   } catch (error) {
     throw Object.assign(error instanceof TurnError ? error : new TurnError("claude_error", "Claude Code와 이야기하다 문제가 생겼어요."), { streamed });
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Claude Code로 한 턴을 한다. 끝난 답의 글을 돌려준다.
+ * 글이 나오기 전에 실패하면 error.streamed가 비어 있다.
+ * coding(coding.mjs의 openCoding이 준 것)이 있으면 프로젝트 작업 폴더에서 코드 작업을 한다.
+ */
+export async function runClaudeTurn({ job, model, instructions, server, getDalgrakToken, toolTitles = new Map(), onDelta, onStatus, spawnImpl = spawn, signal, coding = null }) {
+  // 지침과 달그락 연결 정보는 명령줄에 싣지 않는다(길이 제한, 그리고 다른 프로그램이 명령줄을 볼 수 있다).
+  // 나만 읽을 수 있는 임시 파일로 건네고, 턴이 끝나면 지운다.
+  const dir = mkdtempSync(join(tmpdir(), "dalgrak-claude-"));
+  const promptFile = join(dir, "instructions.md"); const mcpFile = join(dir, "mcp.json");
+  const dalgrakServer = { type: "http", url: `${server}/api/mcp`, headers: { Authorization: `Bearer ${await getDalgrakToken()}` } };
+  const common = { toolTitles, onDelta, onStatus, spawnImpl, signal };
+  try {
+    if (!coding) {
+      writeFileSync(promptFile, `${instructions}\n\n# 이 대화의 작업 방식\n- 달그락 대장간 도구(mcp__dalgrak__…)와 웹 검색만 쓸 수 있어요. 이 컴퓨터의 파일을 읽거나 고치거나 명령을 실행하지 않아요.\n- 설계 결과는 말로만 하지 말고 반드시 달그락 도구로 기록해요.`, { mode: 0o600 });
+      writeFileSync(mcpFile, JSON.stringify({ mcpServers: { dalgrak: dalgrakServer } }), { mode: 0o600 });
+      return (await runOnce({ ...common, args: claudeArgs({ model, promptFile, mcpFile }), cwd: dir, stdin: promptOf(job), timeoutMs: TURN_TIMEOUT_MS })).text;
+    }
+    const settingsFile = join(dir, "settings.json");
+    writeFileSync(promptFile, `${instructions}\n\n${coding.rules}\n- 설계 결과는 말로만 하지 말고 반드시 달그락 도구(mcp__dalgrak__…)로 기록해요.`, { mode: 0o600 });
+    writeFileSync(settingsFile, JSON.stringify(coding.claude.settings), { mode: 0o600 });
+    // bench: 연결 앱 본체에 일을 넘기는 작은 도구 서버(이 앱 자신을 node로 실행). 우체통 폴더만 알려 준다.
+    writeFileSync(mcpFile, JSON.stringify({ mcpServers: { dalgrak: dalgrakServer, bench: { type: "stdio", command: process.execPath, args: [coding.benchBin ?? binPath(), "bench-mcp"], env: { DALGRAK_BENCH_MAILBOX: coding.mailbox } } } }), { mode: 0o600 });
+    const saved = savedSession(job);
+    const attempt = async (resume) => {
+      const sessionId = resume ? saved.id : randomUUID();
+      const args = claudeCodingArgs({ model, promptFile, mcpFile, settingsFile, sessionId, resume, canAsk: coding.claude.canAsk, features: coding.claude.features });
+      const stdin = resume ? resumePrompt(job, saved, coding.note) : [coding.note, promptOf(job)].filter(Boolean).join("\n\n");
+      onStatus(resume ? "지난 코드 작업을 이어서 하는 중" : "작업 폴더에서 코드 작업을 시작했어요");
+      const done = await runOnce({ ...common, args, cwd: coding.dir, stdin, timeoutMs: CODING_TIMEOUT_MS, activity: coding.activity });
+      saveSession(job, { id: done.sessionId ?? sessionId, dir: coding.dir, last: mark(done.text), at: new Date().toISOString() });
+      return done.text;
+    };
+    if (saved?.id && saved.dir === coding.dir) {
+      try { return await attempt(true); }
+      catch (error) { if (error?.code !== "claude_session_lost" || error.streamed) throw error; saveSession(job, null); }
+    }
+    return await attempt(false);
+  } finally {
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* 다음에 지워진다 */ }
   }
 }

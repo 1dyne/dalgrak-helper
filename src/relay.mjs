@@ -4,6 +4,9 @@ import * as openai from "./openai-auth.mjs";
 import { read, write } from "./store.mjs";
 import { runCodexTurn } from "./codex.mjs";
 import { CLAUDE_MODELS, claudeAvailable, isClaudeModel, runClaudeTurn } from "./claude-code.mjs";
+import { codingSetting, setCoding } from "./approvals.mjs";
+import { openCoding } from "./coding.mjs";
+import { withHeartbeat } from "./compile.mjs";
 
 // 달그락 서버에 "할 일 있나요?"를 계속 묻고, 일이 오면 이 컴퓨터에서 답을 만들어
 // 조금씩 올려보낸다. 나가는 연결만 쓰므로 공유기 설정이나 포트 개방이 필요 없다.
@@ -25,26 +28,41 @@ export const pickModel = async () => (await loadModels()).model;
 export const ENGINES = ["responses", "codex"];
 export const engine = () => (ENGINES.includes(process.env.DALGRAK_ENGINE) ? process.env.DALGRAK_ENGINE : ENGINES.includes(read("settings.json")?.engine) ? read("settings.json").engine : "responses");
 export const setEngine = (name) => write("settings.json", { ...(read("settings.json") ?? {}), engine: name });
+export { codingSetting, setCoding };
 
 /**
  * 한 턴을 고른 엔진으로 한다. Codex가 없거나 아무 말도 하기 전에 실패하면, 그 턴만 일반 엔진으로 한다.
  * (이미 글이 흘러나온 뒤의 실패는 그대로 알린다 — 같은 말을 두 번 하게 하지 않는다.)
+ *
+ * 프로젝트가 열려 있고 Claude Code나 Codex가 답할 때는 코드 작업을 연다(coding.mjs): 사용자가 연결 앱에서
+ * 코딩 권한을 허락했으면 프로젝트 작업 폴더에서 일하고, 아니면 지금까지처럼 대화와 설계만 한다.
  */
-export async function answer({ job, context, version, onDelta, onStatus, log = () => {}, which = engine(), codexTurn = runCodexTurn, responsesTurn = runTurn, claudeTurn = runClaudeTurn }) {
+export async function answer({ job, context, version, onDelta, onStatus, onActivity = () => {}, onApproval = () => {}, log = () => {}, which = engine(), codexTurn = runCodexTurn, responsesTurn = runTurn, claudeTurn = runClaudeTurn, open = openCoding }) {
   const model = context.models.some((m) => m.slug === job.model) ? job.model : context.model;
   const instructions = buildInstructions({ serverInstructions: context.serverInstructions, guide: context.guide, job });
-  // 화면에서 Claude를 골랐으면 이 컴퓨터의 Claude Code에게 맡긴다(사용자의 Claude 구독).
-  if (isClaudeModel(model)) return claudeTurn({ job, model, instructions, server: dalgrak.server(), getDalgrakToken: dalgrak.accessToken, toolTitles: new Map(context.tools.map((t) => [t.name, t.title ?? t.name])), onDelta, onStatus });
-  const shared = { job, model, instructions, getToken: openai.accessToken, callTool: dalgrak.mcp.callTool, onDelta, onStatus };
-  if (which === "codex") {
-    try { return await codexTurn({ ...shared, version }); }
-    catch (error) {
-      if (error?.streamed) throw error;
-      log(`Codex로 하지 못해 일반 방식으로 답해요: ${error?.code ?? "codex_error"}`);
-      onStatus(error?.code === "codex_missing" ? "Codex가 없어 일반 방식으로 답해요" : "Codex가 답하지 못해 일반 방식으로 답해요");
-    }
+  const claude = isClaudeModel(model);
+  let coding = null; let offNote = "";
+  if (job.projectId && (claude || which === "codex")) {
+    try { const opened = await open({ job, engine: claude ? "claude" : "codex", onStatus, onApproval, tools: context.tools, log }); if (opened.off) offNote = opened.off; else coding = opened; }
+    catch (error) { log(`코드 작업을 열지 못해 대화만 해요: ${error?.message ?? error}`); offNote = "이번에는 이 컴퓨터의 작업 폴더를 열지 못해 파일을 만들거나 명령을 실행하지 않아요. 코드가 필요하면 그 사실을 사용자에게 알려 주세요."; }
   }
-  return responsesTurn({ ...shared, tools: context.tools });
+  const finish = async (text) => { if (!coding) return text; const done = await coding.finish(text); onActivity(done.data); return done.text; };
+  try {
+    // 화면에서 Claude를 골랐으면 이 컴퓨터의 Claude Code에게 맡긴다(사용자의 Claude 구독).
+    if (claude) return await finish(await claudeTurn({ job, model, instructions: offNote ? `${instructions}\n\n# 코드 작업\n${offNote}` : instructions, server: dalgrak.server(), getDalgrakToken: dalgrak.accessToken, toolTitles: new Map(context.tools.map((t) => [t.name, t.title ?? t.name])), onDelta, onStatus, coding }));
+    const shared = { job, model, instructions, getToken: openai.accessToken, callTool: dalgrak.mcp.callTool, onDelta, onStatus };
+    // Codex는 코딩 권한이 있을 때만 쓴다(프로젝트 없이 하는 말은 예전처럼 Codex의 기본 폴더에서 한다).
+    if (which === "codex" && offNote) onStatus("코딩 권한이 꺼져 있어 일반 방식으로 답해요");
+    else if (which === "codex") {
+      try { return await finish(await codexTurn({ ...shared, version, coding })); }
+      catch (error) {
+        if (error?.streamed) throw error;
+        log(`Codex로 하지 못해 일반 방식으로 답해요: ${error?.code ?? "codex_error"}`);
+        onStatus(error?.code === "codex_missing" ? "Codex가 없어 일반 방식으로 답해요" : "Codex가 답하지 못해 일반 방식으로 답해요");
+      }
+    }
+    return await responsesTurn({ ...shared, instructions: offNote && which === "codex" ? `${instructions}\n\n# 코드 작업\n${offNote}` : instructions, tools: context.tools });
+  } finally { coding?.close(); }
 }
 
 export const setModel = (slug) => write("settings.json", { ...(read("settings.json") ?? {}), model: slug });
@@ -58,23 +76,43 @@ async function report(jobId, events) {
   }
 }
 
-async function handle(job, context, log) {
+/** 서버가 받는다고 알려 준 기능인가 (일의 features). 옛 서버는 모르는 사건을 400으로 거절한다 */
+const takes = (job, feature) => Array.isArray(job?.features) && job.features.includes(feature);
+
+// 웹은 마지막 소식 뒤 15분 조용하면 멈춘 것으로 본다(절대 상한 75분). 긴 명령 하나나 긴 빌드처럼
+// 아무 글도 나오지 않는 동안에도 몇 분마다 진행 글을 보낸다.
+export const QUIET_MS = 4 * 60_000;
+export const QUIET_CHECK_MS = 30_000;
+
+export async function handle(job, context, log, { answerImpl = answer, send = report, quietMs = QUIET_MS, checkMs = QUIET_CHECK_MS, flushMs = 350 } = {}) {
   let pending = [];
   let flushing = Promise.resolve();
-  const flush = () => { const batch = pending; pending = []; flushing = flushing.then(() => report(job.id, batch)); return flushing; };
-  const timer = setInterval(() => { if (pending.length) void flush(); }, 350);
+  let lastNews = Date.now();
+  let waiting = 0;
+  const flush = () => { const batch = pending; pending = []; flushing = flushing.then(() => send(job.id, batch)); return flushing; };
+  const timer = setInterval(() => { if (pending.length) void flush(); }, flushMs);
   const push = (event) => {
+    lastNews = Date.now();
     const last = pending.at(-1);
     if (event.type === "delta" && last?.type === "delta" && last.text.length < 4000) last.text += event.text;
     else pending.push(event);
     if (pending.length >= 40) void flush();
   };
+  // 조용한 동안의 소식. 사람의 대답을 기다리는 동안에는 보내지 않는다(화면의 "확인을 기다리고 있어요"를 지우지 않게).
+  const beat = { heartbeatMs: checkMs, say: (text) => { if (!waiting && Date.now() - lastNews >= quietMs) push({ type: "status", text }); } };
   try {
-    const text = await answer({
+    const text = await withHeartbeat(beat, (m) => `아직 하고 있어요 (${m}분째). 오래 걸리는 일이에요.`, answerImpl({
       job, context, version: context.version, log,
       onDelta: (delta) => push({ type: "delta", text: delta }),
-      onStatus: (status) => push({ type: "status", text: status.slice(0, 200) })
-    });
+      onStatus: (status) => push({ type: "status", text: status.slice(0, 200) }),
+      // 무엇을 실행했고 어떤 파일이 바뀌었는지. 서버가 받는다고 알려 준 경우에만 사건으로 보낸다(그때는 답의 끝에 글로 붙이지 않는다).
+      onActivity: (data) => { if (takes(job, "activity")) push({ type: "activity", commands: data.commands, ops: data.ops, denied: data.denied, files: data.files, removed: data.removed }); },
+      // 연결 앱 창에서 사람의 확인을 기다린다 → 대답이 났다. 서버가 받는다고 알려 준 경우에만 보낸다.
+      onApproval: (event) => {
+        if (event.state === "waiting") waiting++; else if (event.state !== "no_window") waiting = Math.max(0, waiting - 1);
+        if (takes(job, "approval")) { push({ type: "approval", state: event.state, kind: event.kind, label: String(event.label ?? "").slice(0, 300) }); void flush(); }
+      }
+    }));
     push({ type: "done", text: (text || "답변이 비어 있어요. 다시 말씀해주세요.").slice(0, 20000) });
     log(`답변 완료 (${text.length}자)`);
   } catch (error) {
@@ -87,6 +125,22 @@ async function handle(job, context, log) {
   }
 }
 
+/** 코딩 권한 상태: "on" = 켜짐, "off" = 꺼짐, "ask" = 아직 묻지 않음(처음 코드 작업 때 연결 앱 창에서 묻는다) */
+export const codingState = (setting = codingSetting()) => (setting === "on" || setting === "off" ? setting : "ask");
+
+/**
+ * 서버에 건네는 인사. coding(코딩 권한 상태)은 서버가 받는다고 알려 준(features에 "coding") 뒤부터만 싣는다:
+ * 옛 서버는 모르는 항목이 있으면 인사 전체를 400으로 거절한다.
+ */
+export function helloOf({ context, version, features = [], account = openai.account()?.email, coding = codingSetting() }) {
+  return {
+    model: context.model, version,
+    account: account ?? (context.models.some((m) => isClaudeModel(m.slug)) ? "Claude Code" : null),
+    models: context.models.slice(0, 40).map((m) => ({ slug: String(m.slug).slice(0, 80), name: String(m.name).slice(0, 80) })),
+    ...(Array.isArray(features) && features.includes("coding") ? { coding: codingState(coding) } : {})
+  };
+}
+
 export async function prepare(version) {
   const init = await dalgrak.mcp.initialize(version);
   const tools = await dalgrak.mcp.listTools();
@@ -95,28 +149,33 @@ export async function prepare(version) {
   return { serverInstructions: init.instructions ?? "", tools: tools.filter((tool) => tool.name !== "dalgeurak_guide"), guide, version, ...(await loadModels()) };
 }
 
-export async function serve({ version, log = console.log, signal }) {
-  let context = await prepare(version);
+export async function serve({ version, log = console.log, signal, call = dalgrak.call, prepareImpl = prepare, handleImpl = handle }) {
+  let context = await prepareImpl(version);
   let preparedAt = Date.now();
-  log(`준비됐어요. 모델: ${context.model} · 달그락 도구 ${context.tools.length}개${engine() === "codex" ? " · Codex로 코드·파일 작업" : ""}`);
+  log(`준비됐어요. 모델: ${context.model} · 달그락 도구 ${context.tools.length}개${engine() === "codex" ? " · Codex로 코드·파일 작업" : ""} · 코딩 권한: ${codingSetting() === "on" ? "켜짐" : codingSetting() === "off" ? "꺼짐" : "처음 쓸 때 이 창에서 물어요"}`);
   log("이 창을 켜 둔 동안 달그락 대장간(어느 기기에서든)에서 대화할 수 있어요.");
   let failures = 0;
   let announced = null;
+  // 서버가 알려 준 기능. 첫 인사는 옛 모양으로 하고, 응답에서 본 뒤부터 새 항목을 싣는다.
+  let features = [];
   while (!signal?.aborted) {
     try {
-      const hello = { model: context.model, version, account: openai.account()?.email ?? (context.models.some((m) => isClaudeModel(m.slug)) ? "Claude Code" : null), models: context.models.slice(0, 40).map((m) => ({ slug: String(m.slug).slice(0, 80), name: String(m.name).slice(0, 80) })) };
-      const response = await dalgrak.call("/api/helper/poll", hello, { timeoutMs: 40_000 });
+      const hello = helloOf({ context, version, features });
+      const response = await call("/api/helper/poll", hello, { timeoutMs: 40_000 });
       if (response.status === 404) throw Object.assign(new Error("이 달그락 대장간 서버는 아직 화면 안 대화를 지원하지 않아요. 서버가 업데이트된 뒤 다시 켜주세요."), { code: "unsupported_server" });
+      // 새 항목을 실은 인사를 서버가 거절하면(서버가 옛것으로 돌아감) 다음 인사는 옛 모양으로 한다.
+      if (response.status === 400) features = [];
       if (!response.ok) throw new Error(`poll ${response.status}`);
       failures = 0;
-      const { job, account } = await response.json();
+      const { job, account, features: offered } = await response.json();
+      features = Array.isArray(offered) ? offered : [];
       // 어느 달그락 계정에 붙어 있는지 한 번 알려 준다. 브라우저의 계정과 다르면 화면에는 꺼진 것으로 보인다.
       if (account && account !== announced) { announced = account; log(`달그락 계정: ${account} · 브라우저에서 다른 계정으로 로그인했다면 화면에 연결이 보이지 않아요. 그때는 이 창을 닫고 'npx github:1dyne/dalgrak-helper logout' 뒤에 다시 켜 주세요.`); }
       if (!job) continue;
       // 서버의 도구나 규칙이 바뀌었을 수 있으니 가끔 다시 읽는다.
-      if (Date.now() - preparedAt > 30 * 60_000) { try { context = await prepare(version); preparedAt = Date.now(); } catch { /* 이전 것을 쓴다 */ } }
+      if (Date.now() - preparedAt > 30 * 60_000) { try { context = await prepareImpl(version); preparedAt = Date.now(); } catch { /* 이전 것을 쓴다 */ } }
       log(`새 메시지 (${job.projectName ?? "새 프로젝트"})`);
-      await handle(job, context, log);
+      await handleImpl(job, context, log);
     } catch (error) {
       if (signal?.aborted) break;
       if (error?.code === "unsupported_server") { log(error.message); throw error; }

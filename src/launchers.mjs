@@ -10,6 +10,26 @@ export const APP_NAME = "달그락 연결 앱";
 const LABEL = "app.dalgrak.helper";
 export const binPath = () => fileURLToPath(new URL("../bin/dalgrak-helper.mjs", import.meta.url));
 
+// ── 윈도우에서 .cmd로 깔린 프로그램(claude, codex) 실행 ─────────────────────
+// npm으로 깐 CLI는 윈도우에서 .cmd 묶음이라 셸(cmd.exe)을 거쳐야 실행된다. 셸을 거칠 때는 명령과 인자를
+// 한 줄로 만들어 넘긴다(인자를 따로 주면 Node가 경고를 찍는다). 맥·리눅스에서는 셸 없이 인자 배열로 실행한다.
+
+/** 윈도우 명령줄의 한 칸. 빈 값·공백·따옴표·셸 기호가 있으면 따옴표로 싸고, 따옴표 앞과 끝의 역슬래시는 두 배로 적는다 */
+export function winArg(arg) {
+  const text = String(arg);
+  if (text !== "" && !/[\s"&|<>^]/.test(text)) return text;
+  return `"${text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
+}
+
+/**
+ * 프로그램을 띄울 때 spawn에 넘길 것.
+ * @returns {{ command: string, args: string[], shell: boolean }} 윈도우: 한 줄 명령과 shell: true. 그 밖: 그대로
+ */
+export function shellLaunch(command, args = [], platform = process.platform) {
+  if (platform !== "win32") return { command, args, shell: false };
+  return { command: [/\s/.test(command) ? `"${command}"` : command, ...args.map(winArg)].join(" "), args: [], shell: true };
+}
+
 const here = (platform) => (platform === "win32" ? win32.join : join);
 const q = (text) => `"${String(text).replace(/"/g, '\\"')}"`;
 const xml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

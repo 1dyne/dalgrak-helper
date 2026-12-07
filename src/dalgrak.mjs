@@ -95,4 +95,15 @@ export const mcp = {
   }
 };
 
+/** 도구 결과를 글과 구조 데이터로 따로 돌려준다 (설계를 작업 폴더에 내려놓을 때 쓴다) */
+mcp.callToolData = async (name, args) => {
+  try {
+    const result = await rpc("tools/call", { name, arguments: args });
+    const text = (result.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
+    return { ok: !result.isError, text, data: result.structuredContent ?? null };
+  } catch (error) {
+    return { ok: false, text: error instanceof Error ? error.message : "알 수 없는 오류", data: null };
+  }
+};
+
 export const logout = () => remove(FILE);
