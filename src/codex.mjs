@@ -64,6 +64,8 @@ export const CLIENT_TITLE = "Dalgrak Forge";
 export const INSTALL_HINT = "Codex가 설치돼 있지 않아요. 터미널에서 `npm i -g @openai/codex`로 설치하면 코드·파일 작업을 맡길 수 있어요.";
 const THREADS_FILE = "codex-threads.json";
 const TURN_TIMEOUT_MS = 20 * 60_000;
+// 코드 작업 턴은 Claude Code와 같은 상한을 쓴다(컴파일·올리기가 길다).
+const CODING_TIMEOUT_MS = 60 * 60_000;
 
 const threadKey = (job) => `${job.projectId ?? "none"}:${job.channel ?? "main"}`;
 export const savedThread = (job) => read(THREADS_FILE)?.[threadKey(job)] ?? null;
@@ -310,7 +312,7 @@ async function attempt({ job, model, text, token, command, baseArgs, extraArgs =
       if (!threadId) throw new TurnError("codex_protocol", "Codex가 대화를 시작했다는 답을 예상한 모양으로 주지 않았어요.");
     }
     onStatus(resumed ? "Codex가 이어서 작업하는 중" : "Codex가 작업을 시작했어요");
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new TurnError("codex_timeout", "Codex 작업이 너무 오래 걸려 멈췄어요. 일을 나누어 다시 말해주세요.")), TURN_TIMEOUT_MS); });
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new TurnError("codex_timeout", "Codex 작업이 너무 오래 걸려 멈췄어요. 일을 나누어 다시 말해주세요.")), coding ? CODING_TIMEOUT_MS : TURN_TIMEOUT_MS); });
     timeout.catch(() => {});
     await Promise.race([server.request("turn/start", { threadId, input: [{ type: "text", text: text(resumed) }] }), timeout, exited]);
     const done = await Promise.race([completed, timeout, exited]);
