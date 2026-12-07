@@ -129,17 +129,23 @@ export function listenFor(cmd, args, { seconds, send = null, env = process.env, 
  * 한 턴 동안의 작업대. handle(op, args) → { ok, text } (권한 확인은 { ok, decision })
  * @param {{ dir: string, job: object, boards: Array<object>, design: object|null, activity: object, onStatus?: (t: string) => void,
  *   callTool: (name: string, args: object) => Promise<{ok:boolean,text:string}>, cdeps: object, run?: Function, listen?: Function,
- *   gate?: Function, which?: (name: string) => Promise<boolean>, platform?: string }} options
+ *   gate?: Function, which?: (name: string) => Promise<boolean>, platform?: string,
+ *   onApproval?: (event: { state: string, kind: string, label: string }) => void, flashMethod?: boolean }} options
  *   cdeps: compile.mjs의 deps(arduino-cli 준비와 도구 내려받기 동의)
+ *   onApproval: 사람 확인을 기다리는 상태를 달그락 화면에 알린다(approvals.mjs의 gate가 부른다)
+ *   flashMethod: 달그락의 record_firmware_flash가 method를 받을 때만 true (coding.mjs의 flashTakesMethod)
  */
-export function createBench({ dir, job, boards = [], design = null, activity, onStatus = () => {}, callTool, cdeps, run = runCommand, listen = listenFor, gate = realGate, which, platform = process.platform }) {
-  const ask = (kind, key, label, detail = "") => gate({ projectId: job.projectId ?? null, projectName: job.projectName ?? "", kind, key, label, detail, say: async (t) => onStatus(t) });
+export function createBench({ dir, job, boards = [], design = null, activity, onStatus = () => {}, onApproval = () => {}, flashMethod = false, callTool, cdeps, run = runCommand, listen = listenFor, gate = realGate, which, platform = process.platform }) {
+  const ask = (kind, key, label, detail = "") => gate({ projectId: job.projectId ?? null, projectName: job.projectName ?? "", kind, key, label, detail, say: async (t) => onStatus(t), onApproval });
   const note = (op, ok, summary) => { activity.ops.push({ op, ok, summary }); return summary; };
   const fail = (op, text, summary = text) => { note(op, false, String(summary).split("\n")[0]); return { ok: false, text }; };
   const has = which ?? (async (name) => (await run(name, ["--version"], { timeoutMs: 20_000 })).code === 0);
   const cliArgs = () => ["--config-file", cdeps.cliConfig];
   const cliPath = () => join(cdeps.arduinoDir, `arduino-cli-${ARDUINO_CLI_VERSION}`, arduinoCliAsset(cdeps.platform, cdeps.arch).binary);
   const say = { ...cdeps, say: async (t) => { onStatus(String(t).slice(0, 200)); await cdeps.say?.(t); } };
+  // 오래 걸릴 수 있는 일(올리기, 라이브러리 받기, 기기로 파일 보내기) 동안 몇 분마다 진행 글을 보낸다.
+  // 웹은 마지막 소식 뒤 15분 조용하면 멈춘 것으로 본다. compile.mjs의 withHeartbeat를 그대로 쓴다.
+  const beat = (doing, work) => withHeartbeat(say, (m) => `${doing} (${m}분 지남).`, work);
 
   function folderOf(op, value, { prefix = null } = {}) {
     const rel = relInside(dir, value, { platform });
@@ -223,7 +229,9 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
 
   async function record(version, ok, how) {
     if (!job.projectId) return "";
-    const result = await callTool("record_firmware_flash", { projectId: job.projectId, version: version ?? null, ok, note: `연결 앱이 이 컴퓨터에서 올렸어요 (${how})`.slice(0, 300) });
+    // method: "helper" = 연결 앱이 이 컴퓨터에서 올리고 사람이 연결 앱 창에서 허락함. 서버의 도구가 method를 받을 때만 싣는다
+    // (옛 서버는 모르는 항목을 거절한다. 그때는 note의 첫머리로 알아본다).
+    const result = await callTool("record_firmware_flash", { projectId: job.projectId, version: version ?? null, ok, note: `연결 앱이 이 컴퓨터에서 올렸어요 (${how})`.slice(0, 300), ...(flashMethod ? { method: "helper" } : {}) });
     return result.ok ? "달그락에 올린 기록을 남겼어요." : `달그락에 올린 기록을 남기지 못했어요: ${String(result.text).split("\n")[0].slice(0, 160)}`;
   }
 
@@ -236,9 +244,9 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     const picked = await pickPort(op, args.port); if (picked.error) return picked.error;
     onStatus("보드에 올리는 중");
     let r; let how;
-    if (built.kind === "pio") { how = `pio run -t upload --upload-port ${picked.port}`; r = await run("pio", ["run", "-d", folder.full, "-t", "upload", "--upload-port", picked.port], { timeoutMs: TIME.upload, cwd: folder.full }); }
-    else if (built.kind === "idf") { how = `idf.py -p ${picked.port} flash`; r = await run("idf.py", ["-C", folder.full, "-p", picked.port, "flash"], { timeoutMs: TIME.upload, cwd: folder.full }); }
-    else { how = `arduino-cli upload -p ${picked.port} --fqbn ${built.board.fqbn}`; r = await run(built.cli, ["upload", "-p", picked.port, `--fqbn=${built.board.fqbn}`, "--input-dir", built.build, ...cliArgs(), folder.full], { timeoutMs: TIME.upload, cwd: folder.full }); }
+    if (built.kind === "pio") { how = `pio run -t upload --upload-port ${picked.port}`; r = await beat("보드에 올리고 있어요", run("pio", ["run", "-d", folder.full, "-t", "upload", "--upload-port", picked.port], { timeoutMs: TIME.upload, cwd: folder.full })); }
+    else if (built.kind === "idf") { how = `idf.py -p ${picked.port} flash`; r = await beat("보드에 올리고 있어요", run("idf.py", ["-C", folder.full, "-p", picked.port, "flash"], { timeoutMs: TIME.upload, cwd: folder.full })); }
+    else { how = `arduino-cli upload -p ${picked.port} --fqbn ${built.board.fqbn}`; r = await beat("보드에 올리고 있어요", run(built.cli, ["upload", "-p", picked.port, `--fqbn=${built.board.fqbn}`, "--input-dir", built.build, ...cliArgs(), folder.full], { timeoutMs: TIME.upload, cwd: folder.full })); }
     const version = firmwareVersion(folder.full);
     const ok = r.code === 0;
     const recorded = await record(version, ok, how);
@@ -279,7 +287,7 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     if (!allowed.ok) { activity.denied.push({ what: `라이브러리 받기 (${target})`, why: allowed.how === "denied" ? "사용자가 허락하지 않았어요" : "확인을 받지 못했어요" }); return { ok: false, text: allowed.message }; }
     const ready = await arduinoCli(); if (ready.error) return fail(op, ready.error, "arduino-cli를 준비하지 못했어요");
     onStatus("라이브러리를 받는 중");
-    const r = await run(ready.cli, ["lib", "install", target, ...cliArgs()], { timeoutMs: TIME.lib });
+    const r = await beat("라이브러리를 받고 있어요", run(ready.cli, ["lib", "install", target, ...cliArgs()], { timeoutMs: TIME.lib }));
     if (r.code !== 0) return fail(op, `라이브러리를 받지 못했어요: ${tail(`${r.stdout}\n${r.stderr}`, 800)}`, `라이브러리 받기 실패: ${target}`);
     note(op, true, `라이브러리 받음: arduino-cli lib install ${target}`);
     return { ok: true, text: `라이브러리 ${target} 를 받았어요. 다시 bench_compile 해 보세요.` };
@@ -333,7 +341,7 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     const made = await run("ssh", sshArgs(h.host, `mkdir -p '${remote}'`), { timeoutMs: TIME.ssh });
     if (made.code !== 0) return fail(op, sshProblem(made), `기기 접속 실패: ssh ${h.host}`);
     // 보낼 폴더를 현재 폴더로 두고 "."을 보낸다(윈도우의 C:\… 를 scp가 기기 주소로 읽지 않게).
-    const copied = await run("scp", ["-r", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", ".", `${h.host}:${remote}/`], { timeoutMs: TIME.copy, cwd: folder.full });
+    const copied = await beat("기기에 파일을 올리고 있어요", run("scp", ["-r", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", ".", `${h.host}:${remote}/`], { timeoutMs: TIME.copy, cwd: folder.full }));
     if (copied.code !== 0) return fail(op, `파일을 올리지 못했어요: ${tail(`${copied.stdout}\n${copied.stderr}`, 600)}`, `파일 올리기 실패: scp → ${h.host}:~/${remote}/`);
     onStatus("기기에서 설치 스크립트를 실행하는 중");
     const ran = await withHeartbeat(say, (m) => `기기에서 설치 스크립트를 실행하고 있어요 (${m}분 지남).`, run("ssh", sshArgs(h.host, `cd '${remote}' && sh './${script}'`), { timeoutMs: TIME.install }));
