@@ -239,6 +239,6 @@ export function meshCheck(positions) {
 /** 검사 결과를 사람이 읽을 한두 문장으로 */
 export function meshNote(check) {
   const problems = [check.openEdges ? `열린 변 ${check.openEdges}개` : "", check.crowdedEdges ? `면이 셋 넘게 만나는 변 ${check.crowdedEdges}개` : "", check.flippedEdges ? `방향이 뒤집힌 변 ${check.flippedEdges}개` : "", check.degenerate ? `넓이가 없는 삼각형 ${check.degenerate}개` : ""].filter(Boolean);
-  const closed = check.closed ? `닫힌 덩어리예요${check.parts > 1 ? ` (따로 떨어진 덩어리 ${check.parts}개)` : ""}` : `닫힌 덩어리가 아니에요 (${problems.join(", ") || "삼각형이 없어요"}${check.parts > 1 ? `, 덩어리 ${check.parts}개` : ""}). 출력 전에 슬라이서에서 고쳐야 할 수 있어요`;
+  const closed = check.closed ? `닫힌 덩어리예요${check.parts > 1 ? ` (따로 떨어진 덩어리 ${check.parts}개)` : ""}${check.degenerate ? ` (넓이가 없는 삼각형 ${check.degenerate}개가 섞여 있어요)` : ""}` : `닫힌 덩어리가 아니에요 (${problems.join(", ") || "삼각형이 없어요"}${check.parts > 1 ? `, 덩어리 ${check.parts}개` : ""}). 출력 전에 슬라이서에서 고쳐야 할 수 있어요`;
   return `삼각형 ${check.triangles.toLocaleString("ko-KR")}개 · ${closed}. 실제 치수는 없어요(단위 없는 모양이에요). 달그락 화면에서 가장 긴 변의 길이를 정해 주세요.`;
 }
