@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 const mode = process.env.FAKE_MODE ?? "ok";
 const log = (entry) => { if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify(entry)}\n`); };
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
-log({ boot: true, args: process.argv.slice(2), token: process.env.ACCESS_TOKEN ?? null, cwd: process.cwd() });
+log({ boot: true, args: process.argv.slice(2), token: process.env.ACCESS_TOKEN ?? null, dalgrakToken: process.env.DALGRAK_TOKEN ?? null, cwd: process.cwd() });
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   let message; try { message = JSON.parse(line); } catch { return; }
@@ -23,6 +23,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     send({ id, result: { turn: { id: "turn-1" } } });
     if (mode === "failed" || (mode === "expire" && process.env.ACCESS_TOKEN === "old")) return send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "failed", error: { message: "unauthorized" } } } });
     if (mode === "approval") send({ id: 900, method: "item/commandExecution/requestApproval", params: { command: "rm -rf /" } });
+    send({ method: "item/completed", params: { item: { type: "commandExecution", command: "openscad -o body.stl body.scad" } } });
     send({ method: "item/agentMessage/delta", params: { delta: "몸통을 " } });
     send({ method: "item/agentMessage/delta", params: { delta: "만들었어요." } });
     writeFileSync("body.scad", "cube([88,72,21]);\n");

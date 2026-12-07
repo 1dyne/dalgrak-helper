@@ -1,9 +1,12 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { TurnError } from "./agent.mjs";
+import { binPath } from "./launchers.mjs";
 import { read, write } from "./store.mjs";
+import { changedFiles, projectDir, snapshot } from "./workspace.mjs";
+
+export { changedFiles, projectDir, snapshot };
 
 // Codex 엔진: 내 컴퓨터에서 코드를 실제로 돌려 파일을 만드는 일(곡면 하우징, 구멍, STL,
 // 펌웨어)에 쓴다. `codex app-server`를 자식 프로세스로 띄우고, OpenAI 문서
@@ -24,7 +27,16 @@ import { read, write } from "./store.mjs";
 //   - 작업 폴더·개발자 지침·MCP 서버를 app-server에 넘기는 방법
 //   - Codex가 명령 실행 허락을 물어 올 때의 응답 형식
 // 그래서: 작업 폴더는 자식 프로세스의 cwd로 준다. 달그락 규칙과 프로젝트 ID는 새 스레드의
-// 첫 말 앞에 붙인다. 달그락 MCP 도구는 Codex에 연결하지 않는다(코드·파일 작업용).
+// 첫 말 앞에 붙인다.
+//
+// 코드 작업(사용자가 코딩 권한을 연 뒤)에서는 Codex의 설정 키로 울타리와 도구를 넘긴다. 키 이름은
+// Codex 저장소의 설정 스키마(github.com/openai/codex codex-rs/core/config.schema.json, 2026-12-07 확인)에서 읽었다:
+//   sandbox_mode = "workspace-write"                 작업 폴더 밖 쓰기를 운영체제가 막는다
+//   sandbox_workspace_write.network_access = false   샌드박스 안에서 인터넷을 막는다
+//   approval_policy = "never"                        허락을 묻지 않고, 막힌 것은 실패로 돌려준다
+//   mcp_servers.<이름>.{url, bearer_token_env_var}   달그락 도구(로그인 증표는 환경 변수로)
+//   mcp_servers.<이름>.{command, args, env}          bench 도구(연결 앱 본체에 일을 넘기는 작은 서버)
+// 이 키들이 app-server에서 실제로 어떻게 동작하는지는 진짜 Codex로 확인하지 못했다(가짜로만 시험).
 
 export const CODEX_PROVIDER_ARGS = [
   "app-server", "--listen", "stdio://",
@@ -41,15 +53,6 @@ export const CLIENT_TITLE = "Dalgrak Forge";
 export const INSTALL_HINT = "Codex가 설치돼 있지 않아요. 터미널에서 `npm i -g @openai/codex`로 설치하면 코드·파일 작업을 맡길 수 있어요.";
 const THREADS_FILE = "codex-threads.json";
 const TURN_TIMEOUT_MS = 20 * 60_000;
-
-/** 프로젝트마다 내 컴퓨터에 두는 작업 폴더. Codex가 만든 파일은 여기에 남고, 내 것이다. */
-export function projectDir(job, root = process.env.DALGRAK_WORK_DIR || join(homedir(), "Dalgrak")) {
-  const raw = String(job.projectName || job.projectId || "새 프로젝트");
-  const name = raw.replace(/[\\/:*?"<>|\r\n\t]/g, "-").replace(/^\.+/, "").trim().slice(0, 60) || "project";
-  const dir = join(root, name);
-  mkdirSync(dir, { recursive: true });
-  return dir;
-}
 
 const threadKey = (job) => `${job.projectId ?? "none"}:${job.channel ?? "main"}`;
 export const savedThread = (job) => read(THREADS_FILE)?.[threadKey(job)] ?? null;
@@ -127,28 +130,6 @@ export class AppServer {
   }
 }
 
-// ── 작업 폴더에서 이번 턴에 만들어지거나 바뀐 파일 ───────────────────────────
-
-const SKIP_DIRS = new Set(["node_modules", ".git", ".codex", "__pycache__", ".venv", "dist", "build"]);
-export function snapshot(dir, limit = 5000) {
-  const seen = new Map();
-  const walk = (current) => {
-    let entries;
-    try { entries = readdirSync(current, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
-      if (seen.size >= limit) return;
-      const full = join(current, entry.name);
-      if (entry.isDirectory()) { if (!SKIP_DIRS.has(entry.name)) walk(full); }
-      else if (entry.isFile()) { try { const s = statSync(full); seen.set(relative(dir, full).split(sep).join("/"), `${s.mtimeMs}:${s.size}`); } catch { /* 사라진 파일 */ } }
-    }
-  };
-  walk(dir);
-  return seen;
-}
-export function changedFiles(before, after) {
-  return [...after.keys()].filter((path) => before.get(path) !== after.get(path)).sort();
-}
-
 // 달그락 서버의 log_team_turn이 받는 파일 조건(서버 소스에서 확인): 한 번에 2개,
 // 파일명은 영문·숫자·._- 100자 이내, 내용 14000자 이내, 만든 역할은 hw·sw·me·id.
 const UPLOAD_EXT = /\.(scad|stl|ino|py|md|json|svg|txt|h|c|cpp|js|ts|csv)$/i;
@@ -198,16 +179,41 @@ export async function uploadFiles({ job, dir, paths, callTool }) {
 
 // ── 한 번의 턴 ────────────────────────────────────────────────────────────────
 
-function firstMessage({ job, instructions, dir }) {
+/** 코드 작업 턴에 Codex에 넘기는 설정(-c). 글자 값은 TOML 문자열로 적는다(JSON 문자열과 같은 따옴표·이스케이프) */
+export function codexCodingArgs({ server, mailbox, node = process.execPath, bin = binPath() }) {
+  const t = (value) => JSON.stringify(String(value));
+  return [
+    "-c", 'sandbox_mode="workspace-write"',
+    "-c", "sandbox_workspace_write.network_access=false",
+    "-c", 'approval_policy="never"',
+    "-c", `mcp_servers.dalgrak.url=${t(`${server}/api/mcp`)}`,
+    "-c", 'mcp_servers.dalgrak.bearer_token_env_var="DALGRAK_TOKEN"',
+    "-c", `mcp_servers.dalgrak_bench.command=${t(node)}`,
+    "-c", `mcp_servers.dalgrak_bench.args=[${t(bin)}, "bench-mcp"]`,
+    "-c", `mcp_servers.dalgrak_bench.env={ DALGRAK_BENCH_MAILBOX = ${t(mailbox)} }`
+  ];
+}
+
+function firstMessage({ job, instructions, dir, coding }) {
   return [
     instructions,
-    `# 이 대화의 작업 방식 (Codex)\n- 작업 폴더는 ${dir} 이에요. 만드는 파일은 모두 이 폴더 안에 두세요.\n- 이 대화에서는 달그락 대장간 도구(dalgrak)를 직접 부를 수 없어요. 설계 기록이 필요한 내용은 답에 정리해 주세요.\n- 파일 이름은 영문·숫자·._- 로만 지어 주세요. 답의 끝에 만든 파일과 사람이 확인할 것을 적어 주세요.`,
+    coding ? coding.rules : `# 이 대화의 작업 방식 (Codex)\n- 작업 폴더는 ${dir} 이에요. 만드는 파일은 모두 이 폴더 안에 두세요.\n- 이 대화에서는 달그락 대장간 도구(dalgrak)를 직접 부를 수 없어요. 설계 기록이 필요한 내용은 답에 정리해 주세요.\n- 파일 이름은 영문·숫자·._- 로만 지어 주세요. 답의 끝에 만든 파일과 사람이 확인할 것을 적어 주세요.`,
+    coding?.note ?? "",
     `---\n\n${job.text}`
   ].filter(Boolean).join("\n\n");
 }
 
-async function attempt({ job, model, text, token, command, baseArgs, dir, version, onDelta, onStatus, spawnImpl, signal, resumeId }) {
-  const server = new AppServer({ command, args: [...baseArgs, ...CODEX_PROVIDER_ARGS], cwd: dir, env: { ...process.env, ACCESS_TOKEN: token }, spawnImpl });
+/** Codex가 알려 온 일에서 실행한 명령을 찾아 적는다. 알림의 정확한 모양은 문서에 없어, 있는 필드만 읽는다 */
+function noteItem(message, activity) {
+  const item = message.params?.item;
+  if (!activity || !item || typeof item !== "object" || !/completed$/.test(String(message.method))) return;
+  const type = String(item.type ?? "");
+  if (/command/i.test(type)) { const command = Array.isArray(item.command) ? item.command.join(" ") : item.command; if (typeof command === "string" && command) activity.commands.push({ command, by: "ai" }); }
+  else if (/mcp/i.test(type) && typeof item.tool === "string" && /dalgrak$/.test(String(item.server ?? ""))) activity.dalgrakTools.push(item.tool);
+}
+
+async function attempt({ job, model, text, token, command, baseArgs, extraArgs = [], env = {}, activity = null, dir, version, onDelta, onStatus, spawnImpl, signal, resumeId }) {
+  const server = new AppServer({ command, args: [...baseArgs, ...CODEX_PROVIDER_ARGS, ...extraArgs], cwd: dir, env: { ...process.env, ...env, ACCESS_TOKEN: token }, spawnImpl });
   let streamed = "";
   let finish;
   const completed = new Promise((resolve) => { finish = resolve; });
@@ -217,10 +223,13 @@ async function attempt({ job, model, text, token, command, baseArgs, dir, versio
       const delta = message.params?.delta ?? message.params?.text;
       if (typeof delta === "string" && delta) { streamed += delta; onDelta(delta); }
     } else if (message.method === "turn/completed") finish(message.params ?? {});
+    else noteItem(message, activity);
   };
   server.onRequest = (message) => {
     // Codex가 허락 등을 물어 올 때의 응답 형식은 문서에 없다. 지어내 답하지 않고 거절한다.
     onStatus("Codex가 허락을 물었지만 이 앱은 아직 대신 답하지 못해 거절했어요");
+    const asked = message.params?.command; const what = Array.isArray(asked) ? asked.join(" ") : typeof asked === "string" ? asked : String(message.method);
+    activity?.denied.push({ what, why: "Codex가 허락을 물었지만 이 앱이 대신 답하지 못해 거절했어요" });
     server.send({ id: message.id, error: { code: -32601, message: "not supported by this client" } });
   };
   const abort = () => server.close();
@@ -262,12 +271,15 @@ async function attempt({ job, model, text, token, command, baseArgs, dir, versio
 /**
  * Codex로 한 턴을 한다. 성공하면 화면에 남길 글(끝에 만든 파일 목록 포함)을 돌려준다.
  * 아직 아무것도 흘려보내지 않은 채 실패하면 error.streamed가 비어 있다 — 부르는 쪽이 일반 엔진으로 물러날 수 있다.
+ * coding(coding.mjs의 openCoding이 준 것)이 있으면 그 작업 폴더에서 샌드박스를 켜고 달그락·bench 도구를 붙여 일한다.
+ * 그때 만든 파일 목록은 부르는 쪽(coding.finish)이 붙인다.
  */
-export async function runCodexTurn({ job, model, instructions, getToken, callTool, onDelta, onStatus, version = "0", command = process.env.DALGRAK_CODEX_BIN || "codex", baseArgs = [], root, spawnImpl = spawn, signal }) {
-  const dir = projectDir(job, root);
-  const before = snapshot(dir);
-  const text = (resumed) => (resumed ? job.text : firstMessage({ job, instructions, dir }));
-  const common = { job, model, text, command, baseArgs, dir, version, onDelta, onStatus, spawnImpl, signal };
+export async function runCodexTurn({ job, model, instructions, getToken, callTool, onDelta, onStatus, version = "0", command = process.env.DALGRAK_CODEX_BIN || "codex", baseArgs = [], root, spawnImpl = spawn, signal, coding = null }) {
+  const dir = coding?.dir ?? projectDir(job, root);
+  const before = coding?.before ?? snapshot(dir);
+  // 이어 가는 대화에는 규칙을 다시 붙이지 않는다. 설계가 바뀌었으면 그 알림만 이번 말 앞에 붙인다.
+  const text = (resumed) => (resumed ? [coding?.note ?? "", job.text].filter(Boolean).join("\n\n---\n\n") : firstMessage({ job, instructions, dir, coding }));
+  const common = { job, model, text, command, baseArgs, extraArgs: coding?.codexArgs ?? [], env: coding?.codexEnv ?? {}, activity: coding?.activity ?? null, dir, version, onDelta, onStatus, spawnImpl, signal };
   let result = await attempt({ ...common, token: await getToken(), resumeId: savedThread(job) });
   {
     if (result.threadId) saveThread(job, result.threadId);
@@ -286,7 +298,8 @@ export async function runCodexTurn({ job, model, instructions, getToken, callToo
   const lines = [result.streamed.trim() || "작업을 마쳤어요."];
   if (changed.length) {
     const { uploaded, note } = await uploadFiles({ job, dir, paths: changed, callTool });
-    lines.push(`만든 파일 (내 컴퓨터의 ${dir})\n${changed.slice(0, 30).map((p) => `- ${p}${uploaded.includes(p.split("/").pop()) ? " · 달그락 대장간에도 올렸어요" : ""}`).join("\n")}${changed.length > 30 ? `\n- … 그 밖에 ${changed.length - 30}개` : ""}`);
+    if (coding) coding.uploaded = uploaded;
+    else lines.push(`만든 파일 (내 컴퓨터의 ${dir})\n${changed.slice(0, 30).map((p) => `- ${p}${uploaded.includes(p.split("/").pop()) ? " · 달그락 대장간에도 올렸어요" : ""}`).join("\n")}${changed.length > 30 ? `\n- … 그 밖에 ${changed.length - 30}개` : ""}`);
     if (note) lines.push(note);
   }
   return lines.join("\n\n");
