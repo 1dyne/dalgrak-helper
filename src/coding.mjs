@@ -60,9 +60,11 @@ export async function openCoding({ job, engine, onStatus = () => {}, onApproval 
     rules: workspaceRules({ dir, boards: sync.boards, sync, engine }),
     before: snapshot(dir),
     claude: { settings: claudeCodingSettings({ sandbox }), canAsk, sandbox, features: engine === "claude" ? (deps.features ?? installedFeatures()) : {} },
-    codexArgs: engine === "codex" ? codexCodingArgs({ server: deps.server ?? dalgrak.server(), mailbox, ...(deps.benchBin ? { bin: deps.benchBin } : {}) }) : [],
+    codexArgs: engine === "codex" ? codexCodingArgs({ server: deps.server ?? dalgrak.server(), mailbox, canAsk, ...(deps.benchBin ? { bin: deps.benchBin } : {}) }) : [],
     codexEnv: {},
     benchBin: deps.benchBin,
+    /** Codex가 샌드박스 밖에서 실행하려고 물어 온 명령: 막을 것은 막고, 나머지는 연결 앱 창에서 사람에게 묻는다 */
+    permitCommand: async (command, info) => (typeof bench.permitCommand === "function" ? bench.permitCommand(command, info) : { allow: false }),
     /** 턴이 끝까지 됐을 때: 한 일을 모아 답에 붙인다 */
     async finish(text) {
       const after = snapshot(dir);

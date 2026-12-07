@@ -385,8 +385,33 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     return { ok: true, decision: { behavior: "allow", updatedInput: input } };
   }
 
+  /**
+   * Codex가 샌드박스 밖에서 실행하려고 허락을 물어 온 명령(codex.mjs의 codexApproval).
+   * 막는 명령은 묻지 않고 거절하고, 나머지는 연결 앱 창에서 사람에게 묻는다. 허락하면 그 명령은 샌드박스 밖에서 돈다.
+   * "항상"으로 허락한 것은 Claude Code의 명령 허락과 따로 기억한다(샌드박스 밖 실행이라 무게가 다르다).
+   * 이 길은 우체통(AI가 부르는 도구)으로는 열리지 않는다. 연결 앱 본체만 부른다.
+   */
+  async function permitCommand(command, { reason = "", cwd = "" } = {}) {
+    const text = String(command ?? "").trim();
+    const refuse = (why) => { if (!activity.denied.some((d) => d.what === text)) activity.denied.push({ what: text, why }); return { allow: false }; };
+    if (!text) return { allow: false };
+    if (text.length > 4000) return refuse("명령이 너무 길어 확인할 수 없어 하지 않았어요");
+    const seen = classifyCommand(text);
+    if (seen.level === "block") return refuse(`막은 명령이에요 (${seen.reason})`);
+    if (cwd && !inside(dir, cwd, { platform })) return refuse("작업 폴더 밖에서 실행하려는 명령이라 하지 않았어요");
+    const why = String(reason).replace(/\s+/g, " ").trim().slice(0, 300);
+    const allowed = await ask("command", `codex-outside-sandbox:${text}`, text, [
+      "Codex가 샌드박스 밖에서 실행하려는 명령이에요. 허락하면 이 명령은 울타리 없이 돌아요(작업 폴더 밖 쓰기와 인터넷 연결이 될 수 있어요).",
+      seen.level === "confirm" ? `확인이 필요한 이유: ${seen.reason}` : "",
+      why ? `Codex가 적은 이유: ${why}` : ""
+    ].filter(Boolean).join("\n"));
+    if (!allowed.ok) return refuse(allowed.how === "denied" ? "사용자가 허락하지 않았어요" : "확인을 받지 못했어요");
+    return { allow: true };
+  }
+
   const strip = ({ ok, text }) => ({ ok, text });
   return {
+    permitCommand,
     async handle(op, args) {
       if (op === PERMISSION_TOOL.name) return permission(args);
       if (op === "bench_ports") { const found = await ports(); if (found.error) return found.error; note(op, true, `연결된 보드 찾기: ${found.list.length}개`); return { ok: true, text: found.list.length ? `연결된 포트:\n${found.list.map((p) => `- ${p.address}${p.board ? ` · ${p.board}` : ""}${p.label ? ` · ${p.label}` : ""}`).join("\n")}` : "연결된 보드가 보이지 않아요. USB 데이터 케이블로 꽂혀 있는지 사용자에게 확인해 달라고 해 주세요." }; }

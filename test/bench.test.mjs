@@ -279,3 +279,35 @@ test("우체통과 도구 서버: AI 쪽 작은 서버는 요청을 넘기기만
   assert.deepEqual(got.at(-1), ["ask_permission", { tool_name: "Bash", input: { command: "x" } }]);
   input.end(); await serving; server.stop(); removeMailbox(mailbox);
 });
+
+test("Codex가 샌드박스 밖에서 실행하려는 명령: 막을 것은 묻지 않고 막고, 나머지는 사람에게 묻는다", async () => {
+  const w = world({ gate: (q) => (q.label === "pip install pyserial" ? "once" : "denied") });
+  assert.deepEqual(await w.bench.permitCommand("pip install pyserial", { reason: "needs network", cwd: w.dir }), { allow: true });
+  const q = w.asked[0];
+  assert.equal(q.kind, "command"); assert.equal(q.label, "pip install pyserial");
+  assert.equal(q.key, "codex-outside-sandbox:pip install pyserial", "Claude Code의 명령 허락('항상')과 따로 기억한다");
+  assert.match(q.detail, /샌드박스 밖에서[\s\S]*울타리 없이[\s\S]*Codex가 적은 이유: needs network/);
+  assert.equal(typeof q.onApproval, "function", "기다림 알림(approval)이 같은 문으로 간다");
+  // 사람이 거절
+  assert.deepEqual(await w.bench.permitCommand("make flash-all"), { allow: false });
+  assert.deepEqual(w.activity.denied.at(-1), { what: "make flash-all", why: "사용자가 허락하지 않았어요" });
+  // 막는 명령·작업 폴더 밖·빈 명령·너무 긴 명령: 묻지 않는다
+  const before = w.asked.length;
+  assert.deepEqual(await w.bench.permitCommand("sudo apt install x"), { allow: false });
+  assert.match(w.activity.denied.at(-1).why, /^막은 명령이에요/);
+  assert.deepEqual(await w.bench.permitCommand("ls", { cwd: "/etc" }), { allow: false });
+  assert.match(w.activity.denied.at(-1).why, /작업 폴더 밖/);
+  assert.deepEqual(await w.bench.permitCommand("  "), { allow: false });
+  assert.deepEqual(await w.bench.permitCommand(`echo ${"a".repeat(5000)}`), { allow: false });
+  assert.equal(w.asked.length, before);
+  // 창이 없으면 하지 않는다
+  const none = world({ gate: () => "no_window" });
+  assert.deepEqual(await none.bench.permitCommand("pip install pyserial"), { allow: false });
+  assert.equal(none.activity.denied[0].why, "확인을 받지 못했어요");
+  // 확인이 필요한 종류면 그 이유도 보여 준다
+  const risky = world();
+  await risky.bench.permitCommand("rm -rf build");
+  assert.match(risky.asked[0].detail, /확인이 필요한 이유: /);
+  // AI가 부르는 도구로는 이 길이 열리지 않는다
+  assert.deepEqual(await w.bench.handle("permitCommand", { command: "ls" }), { ok: false, text: "모르는 일이에요: permitCommand" });
+});

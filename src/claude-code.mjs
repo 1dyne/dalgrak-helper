@@ -7,7 +7,7 @@ import { TurnError } from "./agent.mjs";
 import { sha256 } from "./approvals.mjs";
 import { BENCH_TITLES, PERMISSION_TOOL } from "./bench.mjs";
 import { claudeFeatures, codingTools } from "./guard.mjs";
-import { binPath } from "./launchers.mjs";
+import { binPath, winArg } from "./launchers.mjs";
 import { read, write } from "./store.mjs";
 
 // Claude Code 엔진: 이 컴퓨터에 깔려 있고 사용자가 직접 로그인해 둔 Claude Code를
@@ -46,7 +46,7 @@ export const isClaudeModel = (slug) => typeof slug === "string" && slug.startsWi
 const bin = () => process.env.DALGRAK_CLAUDE_BIN || "claude";
 const windows = process.platform === "win32";
 // 윈도우의 claude는 .cmd라 셸을 거쳐야 실행된다. 셸을 거칠 때는 빈 값과 공백을 따옴표로 지킨다.
-const quote = (args) => args.map((a) => (a === "" || /[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a));
+const quote = (args) => args.map(winArg);
 // 셸을 거칠 때는 명령과 인자를 한 줄로 만들어 넘긴다(인자를 따로 주면 Node가 경고를 찍는다).
 const launch = (args) => (windows ? [`${bin()} ${quote(args).join(" ")}`, []] : [bin(), args]);
 

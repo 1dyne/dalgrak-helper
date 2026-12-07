@@ -213,6 +213,9 @@ test("Codex 코드 작업: 같은 작업 폴더·같은 설계·같은 규칙, �
   assert.deepEqual(conf.slice(0, 5), ['sandbox_mode="workspace-write"', "sandbox_workspace_write.network_access=false", 'approval_policy="never"', 'mcp_servers.dalgrak.url="https://dalgrak.test/api/mcp"', 'mcp_servers.dalgrak.bearer_token_env_var="DALGRAK_TOKEN"']);
   assert.deepEqual(conf.slice(5), ['mcp_servers.dalgrak_bench.command="/usr/bin/node"', 'mcp_servers.dalgrak_bench.args=["/app/bin/dalgrak-helper.mjs", "bench-mcp"]', 'mcp_servers.dalgrak_bench.env={ DALGRAK_BENCH_MAILBOX = "/tmp/m \\"x\\"" }']);
   assert.ok(!args.join(" ").includes("danger-full-access"));
+  // 연결 앱 창이 있을 때만 Codex가 허락을 물어 오게 한다(물음은 창에서 사람에게 잇는다). 샌드박스 설정은 그대로다
+  const asking = codexCodingArgs({ server: "https://dalgrak.test", mailbox: "/tmp/m", node: "/usr/bin/node", bin: "/app/bin/dalgrak-helper.mjs", canAsk: true }).filter((_, i) => i % 2 === 1);
+  assert.deepEqual(asking.slice(0, 3), ['sandbox_mode="workspace-write"', "sandbox_workspace_write.network_access=false", 'approval_policy="on-request"']);
 
   const w = world();
   const logFile = join(w.root, "..", `fake-codex-${Date.now()}.log`);
@@ -227,7 +230,8 @@ test("Codex 코드 작업: 같은 작업 폴더·같은 설계·같은 규칙, �
   const boot = log.find((l) => l.boot);
   assert.equal(boot.cwd, w.dir);
   assert.deepEqual(boot.args.slice(0, CODEX_PROVIDER_ARGS.length), CODEX_PROVIDER_ARGS);
-  assert.ok(boot.args.includes('sandbox_mode="workspace-write"') && boot.args.includes('approval_policy="never"'));
+  assert.ok(boot.args.includes('sandbox_mode="workspace-write"') && boot.args.includes('approval_policy="on-request"'));
+  assert.ok((await world({ canAsk: false }).open("codex").then((c) => { c.close(); return c.codexArgs; })).includes('approval_policy="never"'), "창이 없으면 묻지 않게 한다");
   assert.equal(boot.dalgrakToken, "dalgrak-tok"); assert.ok(!boot.args.join(" ").includes("dalgrak-tok"), "달그락 토큰은 환경 변수로만 건넨다");
   const first = log.find((l) => l.got?.method === "turn/start").got.params.input[0].text;
   assert.match(first, /^규칙[\s\S]*DALGRAK\.md[\s\S]*Codex 샌드박스[\s\S]*모터를 돌리는 펌웨어를 만들어줘$/);
@@ -236,4 +240,23 @@ test("Codex 코드 작업: 같은 작업 폴더·같은 설계·같은 규칙, �
   assert.deepEqual(done.data.files, ["body.scad", "사진.png"]);
   assert.match(done.text, /몸통을 만들었어요\.[\s\S]*`openscad -o body\.stl body\.scad`[\s\S]*- body\.scad/);
   assert.equal(w.state.tools.filter((t) => t[0] === "log_dev_progress").length, 1);
+});
+
+test("Codex 코드 작업: 허락 물음이 작업대의 사람 확인으로 이어지고, 거절한 것은 '하지 않은 것'에 남는다", async () => {
+  const w = world();
+  const logFile = join(w.root, "..", `fake-codex-ask-${Date.now()}.log`);
+  process.env.FAKE_MODE = "approval"; process.env.FAKE_LOG = logFile;
+  process.env.FAKE_ASK = JSON.stringify([{ method: "item/commandExecution/requestApproval", params: { command: "pip install pyserial", reason: "network" } }, { method: "item/commandExecution/requestApproval", params: { command: "sudo reboot" } }]);
+  const coding = await w.open("codex");
+  let done;
+  try {
+    const text = await runCodexTurn({ job: w.job, model: "gpt-test", instructions: "규칙", version: "9", command: process.execPath, baseArgs: [FAKE_CODEX], getToken: async () => "openai-tok", callTool: w.deps.callTool, onDelta: () => {}, onStatus: () => {}, coding });
+    done = await coding.finish(text);
+  } finally { coding.close(); delete process.env.FAKE_ASK; process.env.FAKE_MODE = "ok"; }
+  const replies = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.got && l.got.method === undefined).map((l) => l.got);
+  // 이 가짜 세계의 사람은 늘 거절한다. sudo는 묻지도 않는다
+  assert.deepEqual(replies, [{ id: 901, result: { decision: "decline" } }, { id: 902, result: { decision: "decline" } }]);
+  assert.deepEqual(w.state.asked.map((q) => [q.kind, q.label]), [["command", "pip install pyserial"]]);
+  assert.deepEqual(done.data.denied.map((d) => d.what), ["pip install pyserial", "sudo reboot"]);
+  assert.match(done.data.denied[1].why, /^막은 명령이에요/);
 });

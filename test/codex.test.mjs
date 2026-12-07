@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 process.env.DALGRAK_HELPER_HOME = mkdtempSync(join(tmpdir(), "dalgrak-codex-home-"));
-const { CODEX_PROVIDER_ARGS, changedFiles, pickUploads, projectDir, runCodexTurn, savedThread, snapshot, uploadFiles, UPLOAD_MAX_CHARS } = await import("../src/codex.mjs");
+const { AppServer, codexApproval, CODEX_PROVIDER_ARGS, changedFiles, pickUploads, projectDir, runCodexTurn, savedThread, snapshot, uploadFiles, UPLOAD_MAX_CHARS } = await import("../src/codex.mjs");
 const { TurnError } = await import("../src/agent.mjs");
+const { shellLaunch, winArg } = await import("../src/launchers.mjs");
+const { newActivity } = await import("../src/workspace.mjs");
 const { answer } = await import("../src/relay.mjs");
 
 const FAKE = fileURLToPath(new URL("./fake-codex.mjs", import.meta.url));
@@ -98,10 +102,144 @@ test("끝내 실패하면 그 상태로 알리고, 성공으로 치지 않는다
   await assert.rejects(runCodexTurn(t.options), (error) => error instanceof TurnError && error.code === "codex_turn_failed" && !error.streamed && /끝내지 못했어요/.test(error.message));
 });
 
-test("Codex가 허락을 물으면 지어내 답하지 않고 거절한 뒤 알린다", async () => {
+const replies = (t) => t.log().filter((l) => l.got && l.got.method === undefined).map((l) => l.got);
+
+test("Codex가 명령 실행 허락을 물으면: 코드 작업이 아닐 때는 묻지 않고 하지 않는다(decline)", async () => {
+  delete process.env.FAKE_ASK;
   const t = setup("approval");
-  await runCodexTurn(t.options);
+  const text = await runCodexTurn(t.options);
+  assert.deepEqual(replies(t), [{ id: 901, result: { decision: "decline" } }], "프로토콜이 정한 답의 모양");
   assert.ok(t.statuses.some((s) => /허락을 물었지만/.test(s)));
+  assert.match(text, /몸통을 만들었어요/, "거절한 뒤에도 턴은 이어 간다");
+});
+
+test("Codex가 명령 실행 허락을 물으면: 연결 앱 창의 대답을 accept / decline으로 돌려준다", async () => {
+  delete process.env.FAKE_ASK;
+  const asked = [];
+  const coding = (allow) => ({ activity: newActivity(), permitCommand: async (command, info) => { asked.push([command, info]); return { allow }; } });
+  const yes = setup("approval");
+  await runCodexTurn({ ...yes.options, coding: { ...coding(true), dir: yes.root, before: new Map(), codexArgs: [], codexEnv: {}, rules: "규칙", note: "" } });
+  assert.deepEqual(replies(yes), [{ id: 901, result: { decision: "accept" } }]);
+  assert.equal(asked[0][0], "rm -rf /"); assert.equal(asked[0][1].reason, "clean up"); assert.equal(asked[0][1].cwd, yes.root);
+  const no = setup("approval");
+  await runCodexTurn({ ...no.options, coding: { ...coding(false), dir: no.root, before: new Map(), codexArgs: [], codexEnv: {}, rules: "규칙", note: "" } });
+  assert.deepEqual(replies(no), [{ id: 901, result: { decision: "decline" } }]);
+  // 묻다가 문제가 나도 답을 빼먹지 않는다(Codex가 끝없이 기다리지 않게)
+  const broken = setup("approval");
+  await runCodexTurn({ ...broken.options, coding: { activity: newActivity(), permitCommand: async () => { throw new Error("stdin"); }, dir: broken.root, before: new Map(), codexArgs: [], codexEnv: {}, rules: "규칙", note: "" } });
+  assert.deepEqual(replies(broken), [{ id: 901, result: { decision: "decline" } }]);
+});
+
+test("Codex의 다른 물음: 파일 바꾸기·인터넷·입력 보내기는 묻지 않고 decline, 모양을 확인하지 못한 물음은 오류로 거절", async () => {
+  process.env.FAKE_ASK = JSON.stringify([
+    { method: "item/fileChange/requestApproval", params: { reason: "write outside workspace", grantRoot: "/etc" } },
+    { method: "item/commandExecution/requestApproval", params: { command: "curl https://example.com", networkApprovalContext: { host: "example.com", protocol: "https" } } },
+    { method: "item/commandExecution/requestApproval", params: { command: "y", kind: "writeStdin" } },
+    { method: "item/commandExecution/requestApproval", params: { command: null } },
+    { method: "item/permissions/requestApproval", params: { cwd: "/w", permissions: { network: { enabled: true } } } },
+    { method: "mcpServer/elicitation/request", params: {} }
+  ]);
+  const t = setup("approval");
+  const asked = []; const activity = newActivity();
+  try { await runCodexTurn({ ...t.options, coding: { activity, permitCommand: async (c) => { asked.push(c); return { allow: true }; }, dir: t.root, before: new Map(), codexArgs: [], codexEnv: {}, rules: "규칙", note: "" } }); }
+  finally { delete process.env.FAKE_ASK; }
+  assert.deepEqual(replies(t), [
+    { id: 901, result: { decision: "decline" } }, { id: 902, result: { decision: "decline" } }, { id: 903, result: { decision: "decline" } }, { id: 904, result: { decision: "decline" } },
+    { id: 905, error: { code: -32601, message: "not supported by this client" } }, { id: 906, error: { code: -32601, message: "not supported by this client" } }
+  ]);
+  assert.deepEqual(asked, [], "사람에게 물어볼 것이 아닌 물음은 창에 띄우지 않는다");
+  assert.deepEqual(activity.denied.map((d) => d.what), ["파일 바꾸기 (/etc)", "curl https://example.com", "y", "Codex가 물어 온 일", "item/permissions/requestApproval", "mcpServer/elicitation/request"]);
+});
+
+test("codexApproval: 답은 프로토콜이 정한 값만 쓴다", async () => {
+  // Codex 저장소의 CommandExecutionRequestApprovalResponse.json · FileChangeRequestApprovalResponse.json 의 decision 값
+  const DECISIONS = ["accept", "acceptForSession", "decline", "cancel"];
+  const base = { threadId: "t", turnId: "u", itemId: "i", startedAtMs: 1 };
+  const coding = { permitCommand: async (command) => ({ allow: command === "npm test" }) };
+  for (const [message, want] of [
+    [{ id: 1, method: "item/commandExecution/requestApproval", params: { ...base, command: "npm test", kind: "command" } }, "accept"],
+    [{ id: 2, method: "item/commandExecution/requestApproval", params: { ...base, command: "npm publish" } }, "decline"],
+    [{ id: 3, method: "item/commandExecution/requestApproval", params: { ...base, command: "npm test", kind: "humanCommand", approvalId: "a" } }, "decline"],
+    [{ id: 4, method: "item/fileChange/requestApproval", params: { ...base } }, "decline"]
+  ]) {
+    const reply = await codexApproval(message, { coding, activity: newActivity() });
+    assert.deepEqual(Object.keys(reply), ["result"]); assert.deepEqual(Object.keys(reply.result), ["decision"]);
+    assert.ok(DECISIONS.includes(reply.result.decision)); assert.equal(reply.result.decision, want);
+  }
+  assert.deepEqual(await codexApproval({ id: 5, method: "execCommandApproval", params: { command: ["ls"] } }, { coding }), { error: { code: -32601, message: "not supported by this client" } }, "옛 API의 물음은 답의 모양이 달라 거절한다");
+  assert.deepEqual(await codexApproval({ id: 6, method: "item/commandExecution/requestApproval" }, {}), { result: { decision: "decline" } });
+});
+
+/** 가짜 자식 프로세스: 실제로는 아무것도 띄우지 않는다 */
+function fakeSpawn() {
+  const calls = [];
+  const spawnImpl = (command, args, options) => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough();
+    child.kill = () => { child.emit("close", null); };
+    calls.push({ command, args, options, child });
+    return child;
+  };
+  return { calls, spawnImpl };
+}
+
+test("윈도우에서는 codex(.cmd)를 셸을 거쳐 한 줄 명령으로 띄운다 (Claude Code와 같은 방식)", async () => {
+  const args = ["app-server", "--listen", "stdio://", "-c", 'model_provider="openai_chatgpt_plan"', "-c", `mcp_servers.dalgrak_bench.env={ DALGRAK_BENCH_MAILBOX = ${JSON.stringify("C:\\Users\\me\\AppData\\m")} }`, "-c", "x=false"];
+  const win = fakeSpawn();
+  new AppServer({ command: "codex", args, cwd: "C:\\work", env: {}, spawnImpl: win.spawnImpl, platform: "win32" });
+  assert.equal(win.calls[0].command, 'codex app-server --listen stdio:// -c "model_provider=\\"openai_chatgpt_plan\\"" -c "mcp_servers.dalgrak_bench.env={ DALGRAK_BENCH_MAILBOX = \\"C:\\\\Users\\\\me\\\\AppData\\\\m\\" }" -c x=false');
+  assert.deepEqual(win.calls[0].args, [], "인자는 따로 주지 않는다(셸을 거칠 때 Node가 경고를 찍는다)");
+  assert.equal(win.calls[0].options.shell, true); assert.equal(win.calls[0].options.windowsHide, true); assert.equal(win.calls[0].options.cwd, "C:\\work");
+  // 실행 파일 경로에 공백이 있으면 따옴표로 싼다
+  const spaced = fakeSpawn();
+  new AppServer({ command: "C:\\Program Files\\nodejs\\codex.cmd", args: ["app-server"], env: {}, spawnImpl: spaced.spawnImpl, platform: "win32" });
+  assert.equal(spaced.calls[0].command, '"C:\\Program Files\\nodejs\\codex.cmd" app-server');
+  // 맥·리눅스: 셸 없이 인자 배열 그대로
+  for (const platform of ["linux", "darwin"]) {
+    const nix = fakeSpawn();
+    new AppServer({ command: "codex", args, env: {}, spawnImpl: nix.spawnImpl, platform });
+    assert.equal(nix.calls[0].command, "codex"); assert.deepEqual(nix.calls[0].args, args); assert.equal(nix.calls[0].options.shell, false);
+  }
+  // 한 칸 만들기: 따옴표 앞과 끝의 역슬래시는 두 배
+  assert.equal(winArg("plain"), "plain"); assert.equal(winArg(""), '""'); assert.equal(winArg("a b"), '"a b"');
+  assert.equal(winArg('say "hi"'), '"say \\"hi\\""'); assert.equal(winArg("C:\\my dir\\"), '"C:\\my dir\\\\"'); assert.equal(winArg('a\\"b'), '"a\\\\\\"b"');
+  assert.deepEqual(shellLaunch("claude", ["-p", "a&b"], "win32"), { command: 'claude -p "a&b"', args: [], shell: true });
+});
+
+test("윈도우에서 턴을 끝까지: 셸로 띄운 Codex와 줄 단위로 말하고, 없으면 설치 방법을 말한다", async () => {
+  const t = setup("ok");
+  const { calls, spawnImpl } = fakeSpawn();
+  const turn = runCodexTurn({ ...t.options, command: "codex", baseArgs: [], spawnImpl, platform: "win32" });
+  await new Promise((r) => setTimeout(r, 20));
+  const child = calls[0].child;
+  assert.ok(calls[0].command.startsWith("codex app-server --listen stdio:// -c ")); assert.equal(calls[0].options.shell, true);
+  const say = (m) => child.stdout.write(`${JSON.stringify(m)}\n`);
+  const got = [];
+  child.stdin.on("data", (chunk) => { for (const line of String(chunk).trim().split("\n")) { const m = JSON.parse(line); got.push(m.method);
+    if (m.method === "initialize") say({ id: m.id, result: {} });
+    if (m.method === "thread/start") say({ id: m.id, result: { thread: { id: "th-win" } } });
+    if (m.method === "turn/start") { say({ id: m.id, result: {} }); say({ method: "item/agentMessage/delta", params: { delta: "됐어요." } }); say({ method: "turn/completed", params: { turn: { status: "completed" } } }); }
+  } });
+  assert.match(await turn, /^됐어요\./);
+  assert.deepEqual(got, ["initialize", "initialized", "thread/start", "turn/start"]);
+  // 없을 때: 셸이 "'codex' is not recognized…"를 찍고 끝난다(ENOENT가 오지 않는다)
+  const missing = fakeSpawn();
+  const t2 = setup("ok");
+  const failed = runCodexTurn({ ...t2.options, command: "codex", baseArgs: [], spawnImpl: missing.spawnImpl, platform: "win32" });
+  await new Promise((r) => setTimeout(r, 20));
+  missing.calls[0].child.stderr.write("'codex' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n");
+  await new Promise((r) => setTimeout(r, 10));
+  missing.calls[0].child.emit("close", 1);
+  await assert.rejects(failed, (error) => error.code === "codex_missing" && /npm i -g @openai\/codex/.test(error.message));
+  // 다른 까닭으로 꺼진 것은 "없다"고 하지 않는다
+  const crashed = fakeSpawn();
+  const t3 = setup("ok");
+  const died = runCodexTurn({ ...t3.options, command: "codex", baseArgs: [], spawnImpl: crashed.spawnImpl, platform: "win32" });
+  await new Promise((r) => setTimeout(r, 20));
+  crashed.calls[0].child.stderr.write("panic: something broke\n");
+  await new Promise((r) => setTimeout(r, 10));
+  crashed.calls[0].child.emit("close", 1);
+  await assert.rejects(died, (error) => error.code === "codex_exited");
 });
 
 test("도중에 꺼지면 멈춘 것으로 알린다", async () => {

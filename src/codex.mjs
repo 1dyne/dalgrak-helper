@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TurnError } from "./agent.mjs";
-import { binPath } from "./launchers.mjs";
+import { binPath, shellLaunch } from "./launchers.mjs";
 import { read, write } from "./store.mjs";
 import { changedFiles, projectDir, snapshot } from "./workspace.mjs";
 
@@ -20,23 +20,34 @@ export { changedFiles, projectDir, snapshot };
 //     turn/completed의 turn.status가 "completed"일 때만 성공
 //   - 토큰을 새로 받으면 app-server를 다시 띄우고 thread/resume(저장한 thread id)
 //
-// 문서가 적어 주지 않은 것(여기서는 가장 단순한 모양으로 보내고, 서버가 거절하면
-// 한국어로 알린 뒤 일반 엔진으로 물러난다. 지어낸 설정 플래그는 쓰지 않는다):
-//   - thread/start · turn/start · thread/resume 파라미터의 정확한 필드 이름
-//   - item/agentMessage/delta 알림에서 글 조각이 든 필드 이름
-//   - 작업 폴더·개발자 지침·MCP 서버를 app-server에 넘기는 방법
-//   - Codex가 명령 실행 허락을 물어 올 때의 응답 형식
-// 그래서: 작업 폴더는 자식 프로세스의 cwd로 준다. 달그락 규칙과 프로젝트 ID는 새 스레드의
-// 첫 말 앞에 붙인다.
+// 문서에 없어 Codex 저장소의 app-server 프로토콜 정의에서 확인한 것
+// (github.com/openai/codex codex-rs/app-server-protocol/schema/json, main f4ec088, 2026-12-07 확인):
+//   - initialize 파라미터: clientInfo { name, title, version } (InitializeParams.json)
+//   - thread/start { model }, turn/start { threadId, input: [{ type: "text", text }] } (v2/ThreadStartParams.json, v2/TurnStartParams.json)
+//   - item/agentMessage/delta 알림의 글 조각은 params.delta (v2/AgentMessageDeltaNotification.json)
+//   - item/completed 알림의 item: commandExecution { command: 글자 }, mcpToolCall { server, tool } (v2/ItemCompletedNotification.json)
+//   - turn/completed 의 turn.status: completed | interrupted | failed | inProgress
+//   - Codex가 허락을 물어 올 때(서버 → 클라이언트 요청, ServerRequest.json):
+//       item/commandExecution/requestApproval  params { threadId, turnId, itemId, command?, cwd?, reason?, kind?, networkApprovalContext?, … }
+//         → 답 { decision: "accept" | "acceptForSession" | "decline" | "cancel" | … } (CommandExecutionRequestApprovalResponse.json)
+//       item/fileChange/requestApproval        params { threadId, turnId, itemId, reason?, grantRoot? }
+//         → 답 { decision: "accept" | "acceptForSession" | "decline" | "cancel" } (FileChangeRequestApprovalResponse.json)
+//     "decline"은 그 일만 하지 않고 턴을 이어 간다. "cancel"은 턴도 멈춘다.
+// 확인하지 못한 것(지어내 답하지 않는다):
+//   - 작업 폴더·개발자 지침을 app-server에 넘기는 가장 좋은 방법. 그래서 작업 폴더는 자식 프로세스의 cwd로 주고,
+//     달그락 규칙과 프로젝트 ID는 새 스레드의 첫 말 앞에 붙인다.
+//   - item/permissions/requestApproval(권한 넓히기)·mcpServer/elicitation/request·item/tool/requestUserInput 에
+//     "주지 않음"을 뜻하는 답의 모양. 이 요청들은 지금처럼 JSON-RPC 오류로 거절한다.
 //
 // 코드 작업(사용자가 코딩 권한을 연 뒤)에서는 Codex의 설정 키로 울타리와 도구를 넘긴다. 키 이름은
 // Codex 저장소의 설정 스키마(github.com/openai/codex codex-rs/core/config.schema.json, 2026-12-07 확인)에서 읽었다:
 //   sandbox_mode = "workspace-write"                 작업 폴더 밖 쓰기를 운영체제가 막는다
 //   sandbox_workspace_write.network_access = false   샌드박스 안에서 인터넷을 막는다
-//   approval_policy = "never"                        허락을 묻지 않고, 막힌 것은 실패로 돌려준다
+//   approval_policy = "on-request" | "never"         on-request: 샌드박스 밖에서 해야 하는 일을 Codex가 물어 온다 →
+//                                                    연결 앱 창에서 사람에게 묻는다. 창이 없으면 never(묻지 않고 실패로 돌려준다)
 //   mcp_servers.<이름>.{url, bearer_token_env_var}   달그락 도구(로그인 증표는 환경 변수로)
 //   mcp_servers.<이름>.{command, args, env}          bench 도구(연결 앱 본체에 일을 넘기는 작은 서버)
-// 이 키들이 app-server에서 실제로 어떻게 동작하는지는 진짜 Codex로 확인하지 못했다(가짜로만 시험).
+// 이 키들과 허락 요청이 진짜 Codex에서 실제로 어떻게 동작하는지는 확인하지 못했다(이 컴퓨터에 Codex가 없어 가짜로만 시험).
 
 export const CODEX_PROVIDER_ARGS = [
   "app-server", "--listen", "stdio://",
@@ -64,20 +75,24 @@ export function saveThread(job, threadId) {
 
 /** app-server 한 개와의 줄 단위 JSON 대화 */
 export class AppServer {
-  constructor({ command, args, env, cwd, spawnImpl = spawn }) {
+  constructor({ command, args, env, cwd, spawnImpl = spawn, platform = process.platform }) {
     this.pending = new Map();
     this.nextId = 1;
     this.onNotification = () => {};
     this.onRequest = () => {};
     this.closed = false;
     this.exit = new Promise((resolve) => { this.resolveExit = resolve; });
-    this.child = spawnImpl(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    // 윈도우의 codex는 .cmd라 셸을 거쳐야 실행된다(Claude Code를 띄우는 방식과 같다, launchers.mjs).
+    const launch = shellLaunch(command, args, platform);
+    this.child = spawnImpl(launch.command, launch.args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], shell: launch.shell, windowsHide: true });
     this.stderr = "";
+    let heard = false;
     this.child.stderr?.on("data", (chunk) => { this.stderr = (this.stderr + chunk).slice(-2000); });
     let buffer = "";
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk) => {
       buffer += chunk;
+      heard = true;
       let index;
       while ((index = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, index).trim();
@@ -88,16 +103,22 @@ export class AppServer {
         this.receive(message);
       }
     });
-    const end = (error) => {
+    const end = (error, code = null) => {
       if (this.closed) return;
       this.closed = true;
-      const failure = error?.code === "ENOENT" ? new TurnError("codex_missing", INSTALL_HINT) : new TurnError("codex_exited", "Codex가 답하기 전에 꺼졌어요.");
+      // 셸을 거치면 프로그램이 없을 때 ENOENT가 아니라 셸이 "'codex' is not recognized…"를 찍고 끝난다(코드 1 또는 9009).
+      // 글은 윈도우 언어마다 다르지만 명령 이름은 작은따옴표 안에 그대로 나온다.
+      const name = String(command).split(/[\\/]/).pop();
+      const notFound = error?.code === "ENOENT" || (launch.shell && !heard && (code === 1 || code === 9009) && this.stderr.includes(`'${name}'`));
+      const failure = notFound ? new TurnError("codex_missing", INSTALL_HINT) : new TurnError("codex_exited", "Codex가 답하기 전에 꺼졌어요.");
       for (const { reject } of this.pending.values()) reject(failure);
       this.pending.clear();
       this.resolveExit(failure);
     };
-    this.child.on("error", end);
-    this.child.on("exit", () => end(null));
+    this.child.on("error", (error) => end(error));
+    // close는 출력(stderr)까지 다 읽은 뒤에 온다. exit만 오고 close가 오지 않는 경우에 대비해 둘 다 듣는다.
+    this.child.on("close", (code) => end(null, code));
+    this.child.on("exit", (code) => { setTimeout(() => end(null, code), 200).unref?.(); });
     // 자식이 먼저 꺼지면 쓰기에서 EPIPE가 난다. 위의 exit 처리로 충분하다.
     this.child.stdin.on("error", () => {});
   }
@@ -180,12 +201,14 @@ export async function uploadFiles({ job, dir, paths, callTool }) {
 // ── 한 번의 턴 ────────────────────────────────────────────────────────────────
 
 /** 코드 작업 턴에 Codex에 넘기는 설정(-c). 글자 값은 TOML 문자열로 적는다(JSON 문자열과 같은 따옴표·이스케이프) */
-export function codexCodingArgs({ server, mailbox, node = process.execPath, bin = binPath() }) {
+export function codexCodingArgs({ server, mailbox, node = process.execPath, bin = binPath(), canAsk = false }) {
   const t = (value) => JSON.stringify(String(value));
   return [
     "-c", 'sandbox_mode="workspace-write"',
     "-c", "sandbox_workspace_write.network_access=false",
-    "-c", 'approval_policy="never"',
+    // 연결 앱 창이 있으면 Codex가 샌드박스 밖에서 해야 하는 일을 물어 오게 하고(그 물음을 창에서 사람에게 잇는다),
+    // 창이 없으면 묻지 않고 실패로 돌려주게 한다.
+    "-c", `approval_policy="${canAsk ? "on-request" : "never"}"`,
     "-c", `mcp_servers.dalgrak.url=${t(`${server}/api/mcp`)}`,
     "-c", 'mcp_servers.dalgrak.bearer_token_env_var="DALGRAK_TOKEN"',
     "-c", `mcp_servers.dalgrak_bench.command=${t(node)}`,
@@ -203,7 +226,7 @@ function firstMessage({ job, instructions, dir, coding }) {
   ].filter(Boolean).join("\n\n");
 }
 
-/** Codex가 알려 온 일에서 실행한 명령을 찾아 적는다. 알림의 정확한 모양은 문서에 없어, 있는 필드만 읽는다 */
+/** Codex가 알려 온 일(item/completed)에서 실행한 명령과 부른 달그락 도구를 찾아 적는다 */
 function noteItem(message, activity) {
   const item = message.params?.item;
   if (!activity || !item || typeof item !== "object" || !/completed$/.test(String(message.method))) return;
@@ -212,25 +235,60 @@ function noteItem(message, activity) {
   else if (/mcp/i.test(type) && typeof item.tool === "string" && /dalgrak$/.test(String(item.server ?? ""))) activity.dalgrakTools.push(item.tool);
 }
 
-async function attempt({ job, model, text, token, command, baseArgs, extraArgs = [], env = {}, activity = null, dir, version, onDelta, onStatus, spawnImpl, signal, resumeId }) {
-  const server = new AppServer({ command, args: [...baseArgs, ...CODEX_PROVIDER_ARGS, ...extraArgs], cwd: dir, env: { ...process.env, ...env, ACCESS_TOKEN: token }, spawnImpl });
+const DECLINE = { result: { decision: "decline" } };
+
+/**
+ * Codex가 물어 온 것(서버 → 클라이언트 요청)에 돌려줄 답. 모양은 이 파일 맨 위에 적은 프로토콜 정의에서 확인한 것만 쓴다.
+ *   명령 실행: 연결 앱 창에서 사람에게 묻는다(coding.permitCommand). 허락하면 "accept", 아니면 "decline"(턴은 이어 간다).
+ *     "acceptForSession"은 쓰지 않는다: "항상"은 연결 앱이 명령 글자 그대로만 기억한다.
+ *   인터넷 연결·이미 도는 프로그램에 입력 보내기·명령이 없는 물음: 묻지 않고 "decline".
+ *   파일 바꾸기를 물어 온 것: 작업 폴더 안은 샌드박스가 묻지 않고 하게 두므로, 물어 온 것은 작업 폴더 밖이거나 보호된 파일이다. "decline".
+ *   그 밖(권한 넓히기 등 답의 모양을 확인하지 못한 것): JSON-RPC 오류로 거절한다.
+ * @param {{ method?: string, params?: object }} message
+ * @param {{ coding?: { permitCommand?: (command: string, info: object) => Promise<{ allow: boolean }> }|null, activity?: object|null, onStatus?: (t: string) => void }} options
+ * @returns {Promise<{ result: object } | { error: { code: number, message: string } }>}
+ */
+export async function codexApproval(message, { coding = null, activity = null, onStatus = () => {} } = {}) {
+  const params = message?.params && typeof message.params === "object" ? message.params : {};
+  const refuse = (what, why) => { if (activity && !activity.denied.some((d) => d.what === what)) activity.denied.push({ what, why }); };
+  if (message?.method === "item/commandExecution/requestApproval") {
+    const command = typeof params.command === "string" ? params.command.trim() : "";
+    const kind = params.kind ?? "command";
+    if (params.networkApprovalContext) { refuse(command || `인터넷 연결 (${String(params.networkApprovalContext.host ?? "").slice(0, 120)})`, "이 대화에서는 인터넷 연결을 막아 두었어요"); return DECLINE; }
+    if (kind !== "command" || !command) { refuse(command || "Codex가 물어 온 일", "명령 실행이 아닌 물음이라 하지 않았어요"); return DECLINE; }
+    if (typeof coding?.permitCommand !== "function") { onStatus("Codex가 허락을 물었지만 지금은 물어볼 수 없어 하지 않았어요"); refuse(command, "코드 작업이 아니어서 허락을 여쭤보지 않고 하지 않았어요"); return DECLINE; }
+    let allowed = false;
+    try { allowed = (await coding.permitCommand(command, { reason: typeof params.reason === "string" ? params.reason : "", cwd: typeof params.cwd === "string" ? params.cwd : "" }))?.allow === true; }
+    catch { refuse(command, "확인을 받지 못했어요"); }
+    return allowed ? { result: { decision: "accept" } } : DECLINE;
+  }
+  if (message?.method === "item/fileChange/requestApproval") {
+    onStatus("작업 폴더 밖의 파일은 바꾸지 않아요");
+    refuse(`파일 바꾸기 (${String(params.grantRoot ?? params.reason ?? "작업 폴더 밖이거나 보호된 파일").replace(/\s+/g, " ").slice(0, 200)})`, "작업 폴더 밖이거나 보호된 파일이라 하지 않았어요");
+    return DECLINE;
+  }
+  onStatus("Codex가 이 앱이 아직 답하지 못하는 것을 물어 거절했어요");
+  refuse(String(message?.method ?? "Codex가 물어 온 일").slice(0, 120), "이 앱이 아직 답하지 못하는 물음이라 거절했어요");
+  return { error: { code: -32601, message: "not supported by this client" } };
+}
+
+async function attempt({ job, model, text, token, command, baseArgs, extraArgs = [], env = {}, activity = null, coding = null, dir, version, onDelta, onStatus, spawnImpl, platform, signal, resumeId }) {
+  const server = new AppServer({ command, args: [...baseArgs, ...CODEX_PROVIDER_ARGS, ...extraArgs], cwd: dir, env: { ...process.env, ...env, ACCESS_TOKEN: token }, spawnImpl, platform });
   let streamed = "";
   let finish;
   const completed = new Promise((resolve) => { finish = resolve; });
   server.onNotification = (message) => {
     if (message.method === "item/agentMessage/delta") {
-      // 글 조각의 필드 이름은 문서에 없다. delta를 먼저 보고, 없으면 text를 본다.
       const delta = message.params?.delta ?? message.params?.text;
       if (typeof delta === "string" && delta) { streamed += delta; onDelta(delta); }
     } else if (message.method === "turn/completed") finish(message.params ?? {});
     else noteItem(message, activity);
   };
   server.onRequest = (message) => {
-    // Codex가 허락 등을 물어 올 때의 응답 형식은 문서에 없다. 지어내 답하지 않고 거절한다.
-    onStatus("Codex가 허락을 물었지만 이 앱은 아직 대신 답하지 못해 거절했어요");
-    const asked = message.params?.command; const what = Array.isArray(asked) ? asked.join(" ") : typeof asked === "string" ? asked : String(message.method);
-    activity?.denied.push({ what, why: "Codex가 허락을 물었지만 이 앱이 대신 답하지 못해 거절했어요" });
-    server.send({ id: message.id, error: { code: -32601, message: "not supported by this client" } });
+    // Codex가 허락을 물어 왔다: 사람의 대답을 기다렸다가 같은 id로 답한다. 어떤 경우에도 답을 빼먹지 않는다(Codex가 끝없이 기다린다).
+    void codexApproval(message, { coding, activity, onStatus })
+      .catch(() => (/requestApproval$/.test(String(message.method)) ? DECLINE : { error: { code: -32603, message: "internal error" } }))
+      .then((reply) => server.send({ id: message.id, ...reply }));
   };
   const abort = () => server.close();
   signal?.addEventListener("abort", abort, { once: true });
@@ -254,7 +312,6 @@ async function attempt({ job, model, text, token, command, baseArgs, extraArgs =
     onStatus(resumed ? "Codex가 이어서 작업하는 중" : "Codex가 작업을 시작했어요");
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new TurnError("codex_timeout", "Codex 작업이 너무 오래 걸려 멈췄어요. 일을 나누어 다시 말해주세요.")), TURN_TIMEOUT_MS); });
     timeout.catch(() => {});
-    // 사용자 말을 넘기는 필드 모양은 문서에 없다(“threadId와 사용자 메시지”라고만 한다).
     await Promise.race([server.request("turn/start", { threadId, input: [{ type: "text", text: text(resumed) }] }), timeout, exited]);
     const done = await Promise.race([completed, timeout, exited]);
     const status = done?.turn?.status;
@@ -274,12 +331,12 @@ async function attempt({ job, model, text, token, command, baseArgs, extraArgs =
  * coding(coding.mjs의 openCoding이 준 것)이 있으면 그 작업 폴더에서 샌드박스를 켜고 달그락·bench 도구를 붙여 일한다.
  * 그때 만든 파일 목록은 부르는 쪽(coding.finish)이 붙인다.
  */
-export async function runCodexTurn({ job, model, instructions, getToken, callTool, onDelta, onStatus, version = "0", command = process.env.DALGRAK_CODEX_BIN || "codex", baseArgs = [], root, spawnImpl = spawn, signal, coding = null }) {
+export async function runCodexTurn({ job, model, instructions, getToken, callTool, onDelta, onStatus, version = "0", command = process.env.DALGRAK_CODEX_BIN || "codex", baseArgs = [], root, spawnImpl = spawn, platform = process.platform, signal, coding = null }) {
   const dir = coding?.dir ?? projectDir(job, root);
   const before = coding?.before ?? snapshot(dir);
   // 이어 가는 대화에는 규칙을 다시 붙이지 않는다. 설계가 바뀌었으면 그 알림만 이번 말 앞에 붙인다.
   const text = (resumed) => (resumed ? [coding?.note ?? "", job.text].filter(Boolean).join("\n\n---\n\n") : firstMessage({ job, instructions, dir, coding }));
-  const common = { job, model, text, command, baseArgs, extraArgs: coding?.codexArgs ?? [], env: coding?.codexEnv ?? {}, activity: coding?.activity ?? null, dir, version, onDelta, onStatus, spawnImpl, signal };
+  const common = { job, model, text, command, baseArgs, extraArgs: coding?.codexArgs ?? [], env: coding?.codexEnv ?? {}, activity: coding?.activity ?? null, coding, dir, version, onDelta, onStatus, spawnImpl, platform, signal };
   let result = await attempt({ ...common, token: await getToken(), resumeId: savedThread(job) });
   {
     if (result.threadId) saveThread(job, result.threadId);
