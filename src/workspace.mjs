@@ -86,7 +86,11 @@ export const slugOf = (text) => String(text).toLowerCase().normalize("NFKD").rep
 /**
  * 이 프로젝트의 보드들과 보드별 하위 폴더. 마이크로컨트롤러 보드는 firmware/<이름>/, 리눅스 기기는 linux/<이름>/.
  * @param {{ board?: string|null, components?: Array<{ref:string, valueOrModel:string}> }} design
- * @param {Array<object>|null} serverBoards 서버가 내려 준 보드 목록(있으면 그대로 따른다)
+ * @param {Array<object>|null} serverBoards 서버(POST /api/helper/workspace)가 내려 준 보드 목록:
+ *   { name, id, ref, kind: "mcu"|"linux", fqbn, core, coreUrl, coreVersion, baud }. 모르는 값은 null로 온다.
+ *   부품 카드로 찾은 보드(id가 있음)가 있으면 그대로 따른다: 폴더 이름은 카드 id에서, 컴파일 정보는 서버의 값(null이면 null 그대로).
+ *   빈 배열(회로 없음)이거나, 카드로 찾지 못해 설계도의 보드 이름만 알려 준 것(id: null, 컴파일 정보 전부 null)뿐이면
+ *   이 앱의 표로 찾는다. 이 앱의 표로도 찾지 못하면 서버가 알려 준 이름을 그대로 쓴다.
  */
 export function boardsOf(design, serverBoards = null) {
   const found = [];
@@ -96,14 +100,15 @@ export function boardsOf(design, serverBoards = null) {
     for (let n = 2; taken.has(slug); n++) slug = `${slugOf(info.id ?? name).slice(0, 29)}_${n}`;
     found.push({ slug, name: String(name).slice(0, 80), ref, kind, folder: `${kind === "linux" ? "linux" : "firmware"}/${slug}`, fqbn: info.fqbn ?? null, core: info.core ?? null, coreUrl: info.coreUrl ?? null, coreVersion: info.coreVersion ?? null, baud: info.baud ?? null });
   };
-  if (Array.isArray(serverBoards) && serverBoards.length) {
-    for (const b of serverBoards.slice(0, 8)) if (b && typeof b.name === "string") add(b.name, b, typeof b.ref === "string" ? b.ref : null);
-    return found;
-  }
+  const given = (Array.isArray(serverBoards) ? serverBoards : []).filter((b) => b && typeof b === "object" && typeof b.name === "string" && b.name.trim()).slice(0, 8);
+  const text = (value) => (typeof value === "string" && value ? value : null);
+  const addGiven = (b) => add(b.name, { id: text(b.id), kind: b.kind, fqbn: text(b.fqbn), core: text(b.core), coreUrl: text(b.coreUrl), coreVersion: text(b.coreVersion), baud: Number.isInteger(b.baud) ? b.baud : null }, text(b.ref));
+  if (given.some((b) => text(b.id))) { for (const b of given) addGiven(b); return found; }
   const lookup = (text) => BOARD_TABLE.find((row) => row.match.test(String(text ?? "")));
   for (const c of design.components ?? []) { const info = lookup(c.valueOrModel); if (info && !found.some((b) => b.name === c.valueOrModel)) add(c.valueOrModel, info, c.ref); }
   // 부품 목록에서 보드를 찾지 못했으면 설계도의 보드 이름을 쓴다("A + B"처럼 여럿이면 나눈다).
   if (!found.length && design.board) for (const part of String(design.board).split(/\s*(?:\+|,|&| 와 | 과 )\s*/).filter(Boolean)) add(part, lookup(part) ?? { kind: "mcu" });
+  if (!found.length) for (const b of given) addGiven(b);
   return found.slice(0, 8);
 }
 
@@ -181,7 +186,7 @@ export function changeNote(changes) {
 const orUnknown = (value) => (value === null || value === undefined || value === "" ? "확인하지 못함" : String(value));
 
 /** 작업 폴더에 내려놓는 설계 글 */
-export function designDoc(design, boards, { changes = [], syncedAt = new Date().toISOString(), serverFiles = null } = {}) {
+export function designDoc(design, boards, { changes = [], syncedAt = new Date().toISOString(), serverFiles = null, skipped = [] } = {}) {
   const dc = design.dataContract;
   const lines = [
     `# ${design.project.name ?? "달그락 프로젝트"} · 달그락 대장간의 설계`,
@@ -210,12 +215,36 @@ export function designDoc(design, boards, { changes = [], syncedAt = new Date().
   if (design.firmwareNotes) lines.push("## 지금 펌웨어 설명 (달그락에 적힌 것)", `\`\`\`json\n${JSON.stringify(design.firmwareNotes, null, 2).slice(0, 4000)}\n\`\`\``, "");
   if (design.openTasks.length) lines.push("## 사람이 할 일로 남아 있는 것", ...design.openTasks.map((t) => `- ${t.title}: ${t.plain ?? ""}`), "");
   lines.push("## 함께 내려놓은 파일", ...(serverFiles?.length ? serverFiles.map((f) => `- \`${f.path}\``) : ["- SPEC.md·CLAUDE.md·AGENTS.md는 이번에 내려받지 못했어요(아직 write_dev_spec으로 만들지 않았거나, 달그락 서버가 내려 주지 않아요). 필요한 내용은 달그락 도구 get_project로 확인하세요."]), "");
+  // 서버가 상한 때문에 빼거나 이 앱이 놓지 못한 파일. 말없이 빼지 않는다.
+  if (skipped.length) lines.push("## 받지 못한 파일", "아래 파일은 이번에 작업 폴더에 놓지 못했어요. 이 파일의 내용을 짐작해 쓰지 말고, 필요하면 달그락 도구 get_project로 확인하거나 사용자에게 물어보세요.", ...skipped.map((f) => `- \`${f.filename}\` · ${f.why}`), "");
   return `${lines.join("\n")}\n`;
 }
 
 const ROOT_FILES = new Set(["SPEC.md", "CLAUDE.md", "AGENTS.md"]);
 const FILE_OK = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
 const MAX_FILE_BYTES = 200_000;
+const MAX_FILES = 30;
+const oneLine = (value, n) => String(value ?? "").replace(/[`\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+
+/**
+ * 서버가 내려 준 파일 가운데 작업 폴더에 놓을 것과, 놓지 못한 것(이유와 함께).
+ * 서버의 skipped([{ filename, why }])에 이 앱이 거른 것을 더한다.
+ */
+export function sortFiles(fetched) {
+  const files = []; const skipped = [];
+  const skip = (filename, why) => { if (skipped.length < MAX_FILES) skipped.push({ filename: oneLine(filename, 100) || "(이름 없음)", why: oneLine(why, 200) || "이유를 확인하지 못함" }); };
+  for (const s of Array.isArray(fetched?.skipped) ? fetched.skipped : []) if (s && typeof s === "object") skip(s.filename, s.why);
+  for (const f of Array.isArray(fetched?.files) ? fetched.files : []) {
+    if (!f || typeof f !== "object") continue;
+    if (!placeOf(f.filename)) skip(f.filename, "파일 이름을 작업 폴더에 둘 수 없어요");
+    else if (typeof f.content !== "string") skip(f.filename, "내용이 글이 아니에요");
+    else if (Buffer.byteLength(f.content) > MAX_FILE_BYTES) skip(f.filename, `파일 하나의 상한(${MAX_FILE_BYTES.toLocaleString("ko-KR")}바이트)을 넘어요`);
+    else if (files.some((x) => x.filename === f.filename)) skip(f.filename, "같은 이름의 파일이 두 번 왔어요");
+    else if (files.length >= MAX_FILES) skip(f.filename, `한 번에 ${MAX_FILES}개까지만 놓아요`);
+    else files.push({ filename: f.filename, content: f.content });
+  }
+  return { files, skipped };
+}
 
 /** 서버가 내려 준 파일을 놓을 자리. 이상한 이름이면 null */
 export function placeOf(filename) {
@@ -232,17 +261,20 @@ function writeAtomic(path, text) {
 /**
  * 턴을 시작할 때 달그락의 설계를 작업 폴더에 최신으로 내려놓는다.
  * @param {{ job: object, dir: string, callData: (name: string, args: object) => Promise<{ok:boolean, text:string, data:object|null}>,
- *   fetchFiles?: (projectId: string) => Promise<{ files: Array<{filename:string, content:string}>, boards?: Array<object> }|null>, now?: () => Date }} options
- * @returns {Promise<{ ok: boolean, design: object|null, boards: Array<object>, changes: Array<object>, note: string, first: boolean, written: string[], problem: string, commit: () => void }>}
+ *   fetchFiles?: (projectId: string) => Promise<{ files: Array<{filename:string, content:string}>, boards?: Array<object>|null, skipped?: Array<{filename:string, why:string}> }|null>, now?: () => Date }} options
+ *   fetchFiles: 서버의 POST /api/helper/workspace 응답. 서버가 이 길을 모르면(404) null
+ * @returns {Promise<{ ok: boolean, design: object|null, boards: Array<object>, changes: Array<object>, note: string, first: boolean, written: string[], skipped: Array<{filename:string, why:string}>, problem: string, commit: () => void }>}
  */
 export async function syncDesign({ job, dir, callData, fetchFiles = async () => null, now = () => new Date() }) {
-  const none = { ok: false, design: null, boards: [], changes: [], note: "", first: false, written: [], problem: "", commit: () => {} };
+  const none = { ok: false, design: null, boards: [], changes: [], note: "", first: false, written: [], skipped: [], problem: "", commit: () => {} };
   if (!job.projectId) return none;
   const result = await callData("get_project", { projectId: job.projectId }).catch((error) => ({ ok: false, text: String(error?.message ?? error), data: null }));
   if (!result.ok || !result.data) return { ...none, problem: `달그락 대장간에서 설계를 읽지 못했어요 (${String(result.text ?? "").split("\n")[0].slice(0, 160)}). 작업 폴더의 DALGRAK.md는 지난번 것이라 지금 설계와 다를 수 있어요.` };
   const design = designOf(result.data);
   const fetched = await fetchFiles(job.projectId).catch(() => null);
-  const files = fetched ? (fetched.files ?? []).filter((f) => placeOf(f?.filename) && typeof f.content === "string" && Buffer.byteLength(f.content) <= MAX_FILE_BYTES).slice(0, 30) : null;
+  const sorted = fetched ? sortFiles(fetched) : null;
+  const files = sorted ? sorted.files : null;
+  const skipped = sorted ? sorted.skipped : [];
   const boards = boardsOf(design, fetched?.boards ?? null);
   const statePath = join(dir, ".dalgrak", "state.json");
   const previous = readJson(statePath);
@@ -267,13 +299,13 @@ export async function syncDesign({ job, dir, callData, fetchFiles = async () => 
   }
   for (const b of boards) mkdirSync(join(dir, ...b.folder.split("/")), { recursive: true });
   writeAtomic(join(dir, "dalgrak", "boards.json"), `${JSON.stringify(boards, null, 2)}\n`);
-  const doc = designDoc(design, boards, { changes, syncedAt: now().toISOString(), serverFiles: files ? placed : null });
+  const doc = designDoc(design, boards, { changes, syncedAt: now().toISOString(), serverFiles: files ? placed : null, skipped });
   writeAtomic(join(dir, "DALGRAK.md"), doc);
   written.push("DALGRAK.md");
   const sections = Object.fromEntries(Object.entries(SECTIONS).map(([key, s]) => [key, key === "spec" && files === null ? previous?.sections?.spec ?? sha256(stable([])) : sha256(stable(s.pick(design, files)))]));
   const next = { projectId: job.projectId, syncedAt: now().toISOString(), sections, nets: design.nets, parts: design.components.map((c) => `${c.ref} ${c.valueOrModel}`), files: fileHashes };
   // 바뀐 곳 알림은 턴이 끝까지 됐을 때만 "전했다"고 적는다. 턴이 실패하면 다음 턴에 다시 알린다.
-  return { ok: true, design, boards, changes, note: changeNote(changes), first: !previous, written, problem: "", commit: () => writeAtomic(statePath, `${JSON.stringify(next, null, 2)}\n`) };
+  return { ok: true, design, boards, changes, note: changeNote(changes), first: !previous, written, skipped, problem: "", commit: () => writeAtomic(statePath, `${JSON.stringify(next, null, 2)}\n`) };
 }
 
 // ── 턴에서 한 일의 기록 ─────────────────────────────────────────────────────
@@ -325,6 +357,7 @@ export function workspaceRules({ dir, boards, sync, engine }) {
     "- 코드 작업을 한 턴의 끝에는 log_dev_progress로 한 일(done), 다음 할 일(next), 막힌 점(blockers), 사람이 하드웨어에서 해 줘야 할 확인(hardwareRequests)을 달그락에 남겨요.",
     "- 실행해 보지 않은 것을 됐다고 말하지 않아요. 컴파일·실행·시리얼로 확인한 것과 확인하지 못한 것을 나눠 말해요.",
     engine === "codex" ? "- 이 대화에서는 인터넷 연결과 작업 폴더 밖 쓰기가 막혀 있어요(Codex 샌드박스). 패키지를 받아야 하면 무엇이 필요한지 사용자에게 알려 줘요." : "",
+    sync?.skipped?.length ? `- 알림: 달그락에서 받지 못한 파일이 있어요(${sync.skipped.slice(0, 6).map((f) => f.filename).join(", ")}). 이유는 DALGRAK.md의 '받지 못한 파일'에 있어요. 그 내용을 짐작해 쓰지 않아요.` : "",
     sync?.problem ? `- 알림: ${sync.problem}` : ""
   ].filter(Boolean).join("\n");
 }

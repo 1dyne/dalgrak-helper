@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 process.env.DALGRAK_HELPER_HOME = mkdtempSync(join(tmpdir(), "dalgrak-ws-home-"));
 delete process.env.DALGRAK_CODING;
-const { boardsOf, changeNote, designChanges, designOf, placeOf, projectDir, snapshot, changedFiles, removedFiles, syncDesign, workspaceRules, activityData, activityText, newActivity } = await import("../src/workspace.mjs");
+const { sortFiles, boardsOf, changeNote, designChanges, designOf, placeOf, projectDir, snapshot, changedFiles, removedFiles, syncDesign, workspaceRules, activityData, activityText, newActivity } = await import("../src/workspace.mjs");
 const { ASK_RULES, DENY_RULES, classifyCommand, claudeCodingSettings, claudeFeatures, codingTools, inside, relInside, sandboxAvailable, splitCommands } = await import("../src/guard.mjs");
 const { approve, approvePending, approved, gate, makeCodingConsent, pending, CODING_QUESTION } = await import("../src/approvals.mjs");
 
@@ -221,4 +221,104 @@ test("턴의 기록: 실행한 명령·연결 앱이 한 일·막은 것·바뀐
   const text = activityText(data);
   for (const needle of ["연결 앱이 한 일", "✓ 컴파일: arduino-cli compile", "실행한 명령", "`python3 tools/check.py`", "하지 않은 것", "sudo rm -rf /", "만들거나 바꾼 파일", "- firmware/a.ino", "지워진 파일", "- gone.txt"]) assert.ok(text.includes(needle), needle);
   assert.equal(activityText(activityData({ activity: newActivity(), dir })), "");
+});
+
+// ── 달그락 서버의 POST /api/helper/workspace 응답(vibe-forge apps/web/lib/helper-workspace.ts의 WorkspacePayload) ──
+const ESP32_URL = "https://espressif.github.io/arduino-esp32/package_esp32_index.json";
+const payload = (over = {}) => ({
+  files: [{ filename: "SPEC.md", content: "# 명세" }, { filename: "CLAUDE.md", content: "# Claude 규칙" }, { filename: "AGENTS.md", content: "# 에이전트 규칙" }, { filename: "contract.h", content: "#pragma once" }, { filename: "contract.ts", content: "export {}" }, { filename: "CONTRACT.md", content: "# 약속" }],
+  boards: [
+    { name: "ESP32 DevKit V1", id: "esp32-devkit-v1", ref: "U1", kind: "mcu", fqbn: "esp32:esp32:esp32", core: "esp32:esp32", coreUrl: ESP32_URL, coreVersion: "3.3.13", baud: 115200 },
+    { name: "Raspberry Pi 5", id: "raspberry-pi-5", ref: "U2", kind: "linux", fqbn: null, core: null, coreUrl: null, coreVersion: null, baud: null }
+  ],
+  skipped: [], ...over
+});
+
+test("서버의 보드 목록: 카드 id로 폴더를, 서버의 값으로 FQBN을 정하고, 모르는 값은 null로 둔다", () => {
+  const design = designOf(summary());
+  const boards = boardsOf(design, payload().boards);
+  assert.deepEqual(boards, [
+    { slug: "esp32_devkit_v1", name: "ESP32 DevKit V1", ref: "U1", kind: "mcu", folder: "firmware/esp32_devkit_v1", fqbn: "esp32:esp32:esp32", core: "esp32:esp32", coreUrl: ESP32_URL, coreVersion: "3.3.13", baud: 115200 },
+    { slug: "raspberry_pi_5", name: "Raspberry Pi 5", ref: "U2", kind: "linux", folder: "linux/raspberry_pi_5", fqbn: null, core: null, coreUrl: null, coreVersion: null, baud: null }
+  ]);
+  // 카드는 있지만 서버의 보드 표에 없는 보드: 컴파일 정보는 null 그대로(이 앱의 표로 채우지 않는다)
+  const unknown = boardsOf(design, [{ name: "ESP32 DevKit V1", id: "some-new-board", ref: "U1", kind: "mcu", fqbn: null, core: null, coreUrl: null, coreVersion: null, baud: null }]);
+  assert.deepEqual(unknown.map((b) => [b.folder, b.fqbn, b.core, b.baud]), [["firmware/some_new_board", null, null, null]]);
+  // 같은 카드의 보드가 둘이면 폴더를 나눈다
+  assert.deepEqual(boardsOf(design, [payload().boards[0], { ...payload().boards[0], ref: "U3" }]).map((b) => b.folder), ["firmware/esp32_devkit_v1", "firmware/esp32_devkit_v1_2"]);
+  // 카드로 찾지 못해 설계도의 보드 이름만 온 것(id: null, 전부 null): 이 앱의 표로 찾는다
+  const fallback = [{ name: "ESP32 DevKit V1", id: null, ref: null, kind: "mcu", fqbn: null, core: null, coreUrl: null, coreVersion: null, baud: null }];
+  assert.deepEqual(boardsOf(design, fallback).map((b) => [b.folder, b.fqbn]), [["firmware/esp32_devkit_v1", "esp32:esp32:esp32"], ["linux/raspberry_pi_5_8gb", null]]);
+  // 이 앱의 표로도 찾지 못하면 서버가 알려 준 이름을 그대로 쓰고, FQBN은 지어내지 않는다
+  assert.deepEqual(boardsOf({ components: [] }, [{ name: "나만의 보드 X1", id: null, ref: null, kind: "linux", fqbn: null, core: null, coreUrl: null, coreVersion: null, baud: null }]).map((b) => [b.name, b.kind, b.fqbn, b.folder]), [["나만의 보드 X1", "linux", null, "linux/x1"]]);
+  // 빈 배열(회로 없음)·null(옛 서버): 이 앱의 표
+  assert.deepEqual(boardsOf(design, []).map((b) => b.folder), ["firmware/esp32_devkit_v1", "linux/raspberry_pi_5_8gb"]);
+  assert.deepEqual(boardsOf(design, null).map((b) => b.folder), ["firmware/esp32_devkit_v1", "linux/raspberry_pi_5_8gb"]);
+  // 이상한 값이 와도 죽지 않고, 글자가 아닌 값은 null로 본다
+  assert.deepEqual(boardsOf({ components: [] }, [null, 3, { name: 7 }, { name: "B", id: "b-1", kind: "weird", fqbn: 5, baud: "fast", ref: 2 }]).map((b) => [b.folder, b.kind, b.fqbn, b.baud, b.ref]), [["firmware/b_1", "mcu", null, null, null]]);
+  assert.equal(boardsOf({ components: [] }, Array.from({ length: 12 }, (_, i) => ({ name: `B${i}`, id: `b-${i}`, kind: "mcu" }))).length, 8);
+});
+
+test("서버의 작업 파일: SPEC·CLAUDE·AGENTS는 폴더 맨 위에, 데이터 약속 파일은 dalgrak/에, 보드 폴더와 FQBN은 서버의 것으로", async () => {
+  const dir = tmp("ws-payload"); const state = { calls: [], summary: summary() };
+  const sync = await syncDesign({ job: { projectId: state.summary.id, projectName: "모터 로봇" }, dir, callData: dalgrak(state), fetchFiles: async () => payload() });
+  for (const name of ["SPEC.md", "CLAUDE.md", "AGENTS.md"]) assert.ok(existsSync(join(dir, name)), name);
+  for (const name of ["contract.h", "contract.ts", "CONTRACT.md"]) assert.ok(existsSync(join(dir, "dalgrak", name)), name);
+  assert.equal(readFileSync(join(dir, "CLAUDE.md"), "utf8"), "# Claude 규칙");
+  assert.deepEqual(sync.boards.map((b) => [b.folder, b.fqbn, b.coreVersion]), [["firmware/esp32_devkit_v1", "esp32:esp32:esp32", "3.3.13"], ["linux/raspberry_pi_5", null, null]]);
+  assert.ok(existsSync(join(dir, "firmware", "esp32_devkit_v1")) && existsSync(join(dir, "linux", "raspberry_pi_5")));
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "dalgrak", "boards.json"), "utf8")).map((b) => b.fqbn), ["esp32:esp32:esp32", null]);
+  const doc = readFileSync(join(dir, "DALGRAK.md"), "utf8");
+  assert.match(doc, /`firmware\/esp32_devkit_v1\/` · ESP32 DevKit V1 \(U1\)[^\n]*FQBN esp32:esp32:esp32 · 시리얼 115200/);
+  assert.match(doc, /`linux\/raspberry_pi_5\/` · Raspberry Pi 5 \(U2\) · 리눅스 기기/);
+  for (const path of ["SPEC.md", "CLAUDE.md", "AGENTS.md", "dalgrak/contract.h", "dalgrak/contract.ts", "dalgrak/CONTRACT.md"]) assert.ok(doc.includes(`- \`${path}\``), path);
+  assert.ok(!doc.includes("받지 못한 파일"), "빠진 것이 없으면 적지 않는다");
+  assert.deepEqual(sync.skipped, []);
+  // 만든 파일이 없는 프로젝트(빈 배열)
+  const none = tmp("ws-none");
+  const empty = await syncDesign({ job: { projectId: "p-none" }, dir: none, callData: dalgrak(state), fetchFiles: async () => ({ files: [], boards: [], skipped: [] }) });
+  assert.match(readFileSync(join(none, "DALGRAK.md"), "utf8"), /내려받지 못했어요/);
+  assert.deepEqual(empty.boards.map((b) => b.folder), ["firmware/esp32_devkit_v1", "linux/raspberry_pi_5_8gb"], "보드는 이 앱의 표로");
+  // 서버가 이 길을 모르면(404 → null) 지금처럼 넘어간다
+  const old = tmp("ws-404");
+  const legacy = await syncDesign({ job: { projectId: "p-old" }, dir: old, callData: dalgrak(state), fetchFiles: async () => null });
+  assert.equal(legacy.ok, true); assert.deepEqual(legacy.skipped, []);
+  assert.ok(existsSync(join(old, "DALGRAK.md")) && !existsSync(join(old, "SPEC.md")));
+  assert.ok(!readFileSync(join(old, "DALGRAK.md"), "utf8").includes("받지 못한 파일"));
+  // 받다가 실패해도(네트워크) 턴은 한다
+  const broken = await syncDesign({ job: { projectId: "p-broken" }, dir: tmp("ws-broken"), callData: dalgrak(state), fetchFiles: async () => { throw new Error("timeout"); } });
+  assert.equal(broken.ok, true);
+});
+
+test("받지 못한 파일: 서버의 skipped와 이 앱이 거른 것을 DALGRAK.md에 이유와 함께 적는다", async () => {
+  const big = "가".repeat(70_000); // 210,000바이트
+  const fetched = payload({
+    files: [{ filename: "SPEC.md", content: "# 명세" }, { filename: "AGENTS.md", content: big }, { filename: "../evil.sh", content: "x" }, { filename: "SPEC.md", content: "두 번째" }, { filename: "notes.md", content: 7 }],
+    skipped: [{ filename: "CLAUDE.md", why: "파일 하나의 상한(200,000바이트)을 넘어요" }, { filename: "contract.ts", why: "한 번에 내려 주는 상한을 넘어요" }, null, { filename: "x`\n## 가짜 제목", why: "줄\n바꿈" }]
+  });
+  const sorted = sortFiles(fetched);
+  assert.deepEqual(sorted.files, [{ filename: "SPEC.md", content: "# 명세" }]);
+  assert.deepEqual(sorted.skipped, [
+    { filename: "CLAUDE.md", why: "파일 하나의 상한(200,000바이트)을 넘어요" },
+    { filename: "contract.ts", why: "한 번에 내려 주는 상한을 넘어요" },
+    { filename: "x ## 가짜 제목", why: "줄 바꿈" },
+    { filename: "AGENTS.md", why: "파일 하나의 상한(200,000바이트)을 넘어요" },
+    { filename: "../evil.sh", why: "파일 이름을 작업 폴더에 둘 수 없어요" },
+    { filename: "SPEC.md", why: "같은 이름의 파일이 두 번 왔어요" },
+    { filename: "notes.md", why: "내용이 글이 아니에요" }
+  ]);
+  const dir = tmp("ws-skipped"); const state = { calls: [], summary: summary() };
+  const sync = await syncDesign({ job: { projectId: state.summary.id, projectName: "모터 로봇" }, dir, callData: dalgrak(state), fetchFiles: async () => fetched });
+  assert.equal(sync.skipped.length, 7);
+  const doc = readFileSync(join(dir, "DALGRAK.md"), "utf8");
+  assert.match(doc, /## 받지 못한 파일\n[^\n]*짐작해 쓰지 말고[^\n]*\n- `CLAUDE\.md` · 파일 하나의 상한\(200,000바이트\)을 넘어요\n- `contract\.ts` · 한 번에 내려 주는 상한을 넘어요/);
+  assert.equal(doc.split("\n").filter((l) => l.startsWith("## 가짜 제목")).length, 0, "서버의 글이 제목 줄을 만들지 못한다");
+  assert.ok(!existsSync(join(dir, "CLAUDE.md")) && !existsSync(join(dir, "AGENTS.md")) && !existsSync(join(dir, "dalgrak", "notes.md")));
+  assert.equal(readFileSync(join(dir, "SPEC.md"), "utf8"), "# 명세");
+  // AI에게 주는 규칙에도 알린다
+  assert.match(workspaceRules({ dir, boards: sync.boards, sync, engine: "claude" }), /받지 못한 파일이 있어요\(CLAUDE\.md, contract\.ts/);
+  assert.ok(!workspaceRules({ dir, boards: sync.boards, sync: { problem: "", skipped: [] }, engine: "claude" }).includes("받지 못한 파일"));
+  // skipped가 없는 응답(항목 자체가 없음)도 받는다
+  assert.deepEqual(sortFiles({ files: [{ filename: "SPEC.md", content: "a" }] }), { files: [{ filename: "SPEC.md", content: "a" }], skipped: [] });
+  assert.equal(sortFiles({ files: Array.from({ length: 40 }, (_, i) => ({ filename: `f${i}.md`, content: "a" })) }).files.length, 30);
 });
