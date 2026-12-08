@@ -71,6 +71,20 @@ export async function call(path, body, { signal, timeoutMs = 40_000 } = {}) {
   }
 }
 
+/**
+ * 파일 하나를 본문 그대로 올린다(외형 파일 올리기). 로그인은 call과 같고, 401이면 토큰을 한 번 바꿔 다시 한다.
+ * 보내는 곳은 언제나 로그인한 달그락 서버다.
+ */
+export async function uploadBytes(path, bytes, { contentType = "application/octet-stream", signal, timeoutMs = 120_000 } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const limit = AbortSignal.timeout(timeoutMs);
+    const response = await fetch(`${server()}${path}`, { method: "POST", headers: { "content-type": contentType, authorization: `Bearer ${await token({ force: attempt > 0 })}` }, body: bytes, signal: signal ? AbortSignal.any([signal, limit]) : limit });
+    if (response.status === 401 && attempt === 0) continue;
+    if (response.status === 401) throw new DalgrakError("signed_out", "달그락 대장간에 다시 로그인해주세요.");
+    return response;
+  }
+}
+
 let rpcId = 0;
 async function rpc(method, params) {
   const response = await call("/api/mcp", { jsonrpc: "2.0", id: ++rpcId, method, params });

@@ -7,6 +7,7 @@ import { CLAUDE_MODELS, claudeAvailable, isClaudeModel, runClaudeTurn } from "./
 import { codingSetting, setCoding } from "./approvals.mjs";
 import { openCoding } from "./coding.mjs";
 import { withHeartbeat } from "./compile.mjs";
+import { handleShape3d, shape3dStatus } from "./shape3d.mjs";
 
 // 달그락 서버에 "할 일 있나요?"를 계속 묻고, 일이 오면 이 컴퓨터에서 답을 만들어
 // 조금씩 올려보낸다. 나가는 연결만 쓰므로 공유기 설정이나 포트 개방이 필요 없다.
@@ -132,12 +133,14 @@ export const codingState = (setting = codingSetting()) => (setting === "on" || s
  * 서버에 건네는 인사. coding(코딩 권한 상태)은 서버가 받는다고 알려 준(features에 "coding") 뒤부터만 싣는다:
  * 옛 서버는 모르는 항목이 있으면 인사 전체를 400으로 거절한다.
  */
-export function helloOf({ context, version, features = [], account = openai.account()?.email, coding = codingSetting() }) {
+export function helloOf({ context, version, features = [], account = openai.account()?.email, coding = codingSetting(), shape3d = null }) {
   return {
     model: context.model, version,
     account: account ?? (context.models.some((m) => isClaudeModel(m.slug)) ? "Claude Code" : null),
     models: context.models.slice(0, 40).map((m) => ({ slug: String(m.slug).slice(0, 80), name: String(m.name).slice(0, 80) })),
-    ...(Array.isArray(features) && features.includes("coding") ? { coding: codingState(coding) } : {})
+    ...(Array.isArray(features) && features.includes("coding") ? { coding: codingState(coding) } : {}),
+    // 그림으로 외형 만들기를 이 컴퓨터에서 할 수 있는지. GPU는 이름과 메모리 크기만 싣는다. 이것도 서버가 받는다고 한 뒤부터만.
+    ...(Array.isArray(features) && features.includes("shape3d") && shape3d?.state ? { shape3d: { state: shape3d.state, ...(shape3d.gpu ? { gpu: { name: String(shape3d.gpu.name).slice(0, 80), vramMb: shape3d.gpu.vramMb ?? null } } : {}), ...(shape3d.reason ? { reason: String(shape3d.reason).slice(0, 300) } : {}) } } : {})
   };
 }
 
@@ -149,7 +152,7 @@ export async function prepare(version) {
   return { serverInstructions: init.instructions ?? "", tools: tools.filter((tool) => tool.name !== "dalgeurak_guide"), guide, version, ...(await loadModels()) };
 }
 
-export async function serve({ version, log = console.log, signal, call = dalgrak.call, prepareImpl = prepare, handleImpl = handle }) {
+export async function serve({ version, log = console.log, signal, call = dalgrak.call, prepareImpl = prepare, handleImpl = handle, shape3dStatusImpl = shape3dStatus, shape3dImpl = handleShape3d }) {
   let context = await prepareImpl(version);
   let preparedAt = Date.now();
   log(`준비됐어요. 모델: ${context.model} · 달그락 도구 ${context.tools.length}개${engine() === "codex" ? " · Codex로 코드·파일 작업" : ""} · 코딩 권한: ${codingSetting() === "on" ? "켜짐" : codingSetting() === "off" ? "꺼짐" : "처음 쓸 때 이 창에서 물어요"}`);
@@ -160,7 +163,8 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
   let features = [];
   while (!signal?.aborted) {
     try {
-      const hello = helloOf({ context, version, features });
+      const shape3d = features.includes("shape3d") ? await Promise.resolve(shape3dStatusImpl()).catch(() => ({ state: "unknown" })) : null;
+      const hello = helloOf({ context, version, features, shape3d });
       const response = await call("/api/helper/poll", hello, { timeoutMs: 40_000 });
       if (response.status === 404) throw Object.assign(new Error("이 달그락 대장간 서버는 아직 화면 안 대화를 지원하지 않아요. 서버가 업데이트된 뒤 다시 켜주세요."), { code: "unsupported_server" });
       // 새 항목을 실은 인사를 서버가 거절하면(서버가 옛것으로 돌아감) 다음 인사는 옛 모양으로 한다.
@@ -172,6 +176,8 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
       // 어느 달그락 계정에 붙어 있는지 한 번 알려 준다. 브라우저의 계정과 다르면 화면에는 꺼진 것으로 보인다.
       if (account && account !== announced) { announced = account; log(`달그락 계정: ${account} · 브라우저에서 다른 계정으로 로그인했다면 화면에 연결이 보이지 않아요. 그때는 이 창을 닫고 'npx github:1dyne/dalgrak-helper logout' 뒤에 다시 켜 주세요.`); }
       if (!job) continue;
+      // 그림으로 외형 만들기: AI를 거치지 않고 이 컴퓨터의 GPU로 한다(shape3d.mjs). 화면에서 사람이 누른 일만 온다.
+      if (job.kind === "shape3d") { log(`그림으로 외형 만들기 (${job.projectName ?? "프로젝트"})`); await shape3dImpl(job, { log, signal }); continue; }
       // 서버의 도구나 규칙이 바뀌었을 수 있으니 가끔 다시 읽는다.
       if (Date.now() - preparedAt > 30 * 60_000) { try { context = await prepareImpl(version); preparedAt = Date.now(); } catch { /* 이전 것을 쓴다 */ } }
       log(`새 메시지 (${job.projectName ?? "새 프로젝트"})`);

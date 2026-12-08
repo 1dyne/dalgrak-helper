@@ -13,6 +13,7 @@ import { compileSetting, startCompiling } from "../src/compile-runner.mjs";
 import { KIND_LABEL, approvePending, askLine, clearPending, codingSetting, interactive, isYes, listApprovals, pending, revokeAll, setCoding } from "../src/approvals.mjs";
 import { sandboxAvailable } from "../src/guard.mjs";
 import { workRoot } from "../src/workspace.mjs";
+import * as shape3d from "../src/shape3d.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const say = (text = "") => console.log(text);
@@ -33,6 +34,9 @@ const HELP = `${APP_NAME} ${version}
   dalgrak-helper compile on|off    화면의 "펌웨어 만들기"를 이 컴퓨터에서 할지 (처음 쓸 때 한 번 물어요)
   dalgrak-helper --no-compile      이번에는 펌웨어 만들기 없이 대화만 이어요
   dalgrak-helper coding on|off     AI가 이 컴퓨터의 프로젝트 작업 폴더에서 코드를 만들고 돌려도 될지 (처음 쓸 때 한 번 물어요)
+  dalgrak-helper shape3d status|install|remove
+                                   그림 한 장으로 3D 외형(STL)을 만드는 도구(TripoSG)를 이 컴퓨터에 설치·확인·삭제해요
+                                   (NVIDIA GPU, 메모리 8GB 이상. install --cuda cu118 처럼 CUDA 버전을 고를 수 있어요)
   dalgrak-helper approve           창이 없어 묻지 못하고 기다리는 확인 요청을 보고 허락해요
   dalgrak-helper approvals [clear] "항상"으로 허락해 둔 것을 보거나 모두 지워요
   dalgrak-helper logout            ChatGPT와 달그락 연결을 모두 끊어요
@@ -77,6 +81,7 @@ async function main() {
     if (k === "on") say(`명령 실행 울타리: ${sandboxAvailable() ? "Claude Code 샌드박스(작업 폴더 밖 쓰기·인터넷을 운영체제가 막아요)" : "샌드박스를 쓸 수 없어, 읽기 전용이 아닌 명령은 이 창에서 하나씩 여쭤봐요"}`);
     if (pending().length) say(`기다리는 확인 요청: ${pending().length}건 (보려면 dalgrak-helper approve)`);
     const c = compileSetting();
+    say(`그림으로 외형 만들기: ${shape3d.readInstall() ? "설치됨" : "설치 안 됨"} (자세히: dalgrak-helper shape3d status)`);
     say(`펌웨어 만들기: ${c === "on" ? "켜짐 (도구 내려받기 허락함)" : c === "off" ? "꺼짐 (켜려면 dalgrak-helper compile on)" : "처음 쓸 때 물어요"}`);
     return;
   }
@@ -124,6 +129,17 @@ async function main() {
     return say(argument === "on"
       ? `이제 달그락의 AI(Claude Code·Codex)가 이 컴퓨터에서 코드를 만들고 돌릴 수 있어요.\n- 프로젝트마다 ${workRoot()} 아래의 폴더 하나에서만 파일을 만들고 고쳐요.\n- 지우기·권한 바꾸기·인터넷으로 내보내기, 보드에 올리기, 기기에 설치하기는 이 창에서 한 번 더 여쭤봐요.\n- ${sandboxAvailable() ? "명령은 Claude Code의 샌드박스 안에서 돌아요(작업 폴더 밖 쓰기와 인터넷을 운영체제가 막아요)." : "이 컴퓨터에서는 샌드박스를 쓸 수 없어, 읽기 전용이 아닌 명령은 하나씩 여쭤봐요."}\n끄려면: dalgrak-helper coding off · 자세한 것은 SECURITY.md의 '코드 작업'`
       : "이제 AI가 이 컴퓨터에서 파일을 만들거나 명령을 실행하지 않아요. 대화와 설계만 해요. 켜려면: dalgrak-helper coding on");
+  }
+  if (command === "shape3d") {
+    if (argument === "status" || argument === undefined) return say(await shape3d.statusText());
+    if (argument === "install") {
+      const at = argv.indexOf("--cuda");
+      const result = await shape3d.install({ cuda: at >= 0 ? String(argv[at + 1] ?? "") : shape3d.DEFAULT_CUDA, say });
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+    if (argument === "remove") { await shape3d.remove({ say }); return; }
+    throw new Error("이렇게 써주세요: dalgrak-helper shape3d status | install [--cuda cu121] | remove");
   }
   if (command === "approve") {
     const list = pending();
