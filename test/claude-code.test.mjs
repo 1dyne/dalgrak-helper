@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_MODELS, claudeArgs, claudeAvailable, isClaudeModel, promptOf, runClaudeTurn } from "../src/claude-code.mjs";
+import { CLAUDE_MODELS, claudeArgs, claudeAvailable, isClaudeModel, jobImages, promptOf, runClaudeTurn, stdinOf } from "../src/claude-code.mjs";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
 const log = join(mkdtempSync(join(tmpdir(), "fake-claude-")), "log.json");
@@ -53,4 +53,26 @@ test("a missing Claude Code says how to install it", async () => {
   process.env.DALGRAK_CLAUDE_BIN = "/nonexistent/claude";
   await assert.rejects(turn(), (error) => error.code === "claude_missing");
   process.env.DALGRAK_CLAUDE_BIN = fake;
+});
+
+test("사진이 붙은 말은 글과 사진을 담은 JSON 한 줄로 넘기고, 사진을 못 본다는 말은 붙이지 않는다", async () => {
+  const png = "data:image/png;base64,iVBORw0KGgo=";
+  const { statuses } = await turn({ job: { text: "이 부품 맞아요?", images: [{ name: "a.png", dataUrl: png }, { name: "b", dataUrl: "data:text/html;base64,PGI+" }, {}] } });
+  const seen = JSON.parse(readFileSync(log, "utf8"));
+  assert.equal(seen.args[seen.args.indexOf("--input-format") + 1], "stream-json");
+  const sent = JSON.parse(seen.stdin);
+  assert.equal(sent.type, "user");
+  assert.deepEqual(sent.message.content.map((c) => c.type), ["text", "image"]);
+  assert.deepEqual(sent.message.content[1].source, { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" });
+  assert.equal(sent.message.content[0].text, "이 부품 맞아요?");
+  assert.ok(statuses.some((s) => /사진 1장/.test(s)));
+  // 사진이 없으면 예전과 같다: 옵션도 없고 글 그대로
+  await turn();
+  const plain = JSON.parse(readFileSync(log, "utf8"));
+  assert.ok(!plain.args.includes("--input-format"));
+  assert.match(plain.stdin, /저울을 만들고 싶어요$/);
+  // 사진이 아닌 것만 붙었으면 넘기지 않고, 못 봤다고 알려 준다
+  assert.deepEqual(jobImages({ images: [{ dataUrl: "data:text/html;base64,PGI+" }] }), []);
+  assert.match(promptOf({ text: "봐줘", images: [{}] }, 0), /사진을 볼 수 없어요/);
+  assert.equal(stdinOf("글", []), "글");
 });

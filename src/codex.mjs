@@ -219,6 +219,9 @@ export function codexCodingArgs({ server, mailbox, node = process.execPath, bin 
   ];
 }
 
+/** 이번 말에 붙은 사진(data URL, 최대 3장)을 app-server의 image 입력으로 */
+export const codexImages = (job) => (job?.images ?? []).filter((image) => typeof image?.dataUrl === "string" && /^data:image\/(png|jpeg|webp|gif);base64,/.test(image.dataUrl)).slice(0, 3).map((image) => ({ type: "image", url: image.dataUrl }));
+
 function firstMessage({ job, instructions, dir, coding }) {
   return [
     instructions,
@@ -314,7 +317,9 @@ async function attempt({ job, model, text, token, command, baseArgs, extraArgs =
     onStatus(resumed ? "Codex가 이어서 작업하는 중" : "Codex가 작업을 시작했어요");
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new TurnError("codex_timeout", "Codex 작업이 너무 오래 걸려 멈췄어요. 일을 나누어 다시 말해주세요.")), coding ? CODING_TIMEOUT_MS : TURN_TIMEOUT_MS); });
     timeout.catch(() => {});
-    await Promise.race([server.request("turn/start", { threadId, input: [{ type: "text", text: text(resumed) }] }), timeout, exited]);
+    // 사진은 image 조각(url에 data URL)으로 함께 넘긴다. 모양은 app-server 프로토콜 정의(v2/TurnStartParams.json의 UserInput:
+    // { type: "image", url })에서 확인했다. 실제 계정으로 돌려 보지는 못했다.
+    await Promise.race([server.request("turn/start", { threadId, input: [{ type: "text", text: text(resumed) }, ...codexImages(job)] }), timeout, exited]);
     const done = await Promise.race([completed, timeout, exited]);
     const status = done?.turn?.status;
     return { threadId, status, streamed, resumed, error: done?.turn?.error?.message ?? done?.error?.message ?? null };

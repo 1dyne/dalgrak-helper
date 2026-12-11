@@ -68,12 +68,22 @@ export function installedFeatures(spawnSyncImpl = spawnSync) {
 }
 
 const line = (m) => `${m.role === "user" ? "사용자" : m.agent ? `달그락(${m.agent})` : "달그락"}: ${m.text}`;
-const photosNote = (job) => ((job.images ?? []).length ? "\n\n(사용자가 사진을 함께 보냈지만 이 방식에서는 아직 사진을 볼 수 없어요. 사진 내용이 필요하면 글로 설명해 달라고 해주세요.)" : "");
+// 사진: 달그락 서버가 이번 말에 붙여 준 것(data URL, 최대 3장). Claude Code에는 글 대신 한 줄짜리 JSON 사용자 메시지로
+// 넘겨야 사진이 간다(--input-format stream-json: 글과 image 조각의 배열). 2.1.346에서 실제 사진으로 확인했다.
+// 설치된 Claude Code가 그 옵션을 모르면(오래된 판) 예전처럼 글만 보내고, 사진을 못 봤다고 알려 준다.
+const IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/;
+export const jobImages = (job) => (job.images ?? []).map((image) => IMAGE_URL.exec(typeof image?.dataUrl === "string" ? image.dataUrl : "")).filter(Boolean).slice(0, 3).map((m) => ({ type: "image", source: { type: "base64", media_type: m[1], data: m[2] } }));
+/** claude에 넘길 표준 입력. 사진이 있으면 글과 사진을 담은 JSON 한 줄, 없으면 글 그대로 */
+export function stdinOf(text, images = []) {
+  return images.length ? `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }, ...images] } })}\n` : text;
+}
+const INPUT_ARGS = ["--input-format", "stream-json"];
+const photosNote = (job, seen = 0) => ((job.images ?? []).length && !seen ? "\n\n(사용자가 사진을 함께 보냈지만 이 방식에서는 아직 사진을 볼 수 없어요. 사진 내용이 필요하면 글로 설명해 달라고 해주세요.)" : "");
 
 /** 지난 대화를 한 덩어리 글로. 새 대화로 넘길 때 맥락은 달그락 기록에서 준다 */
-export function promptOf(job) {
+export function promptOf(job, seen = 0) {
   const history = (job.history ?? []).map(line).join("\n\n");
-  return `${history ? `# 지금까지의 대화\n${history}\n\n# 사용자의 이번 말\n` : ""}${job.text}${photosNote(job)}`;
+  return `${history ? `# 지금까지의 대화\n${history}\n\n# 사용자의 이번 말\n` : ""}${job.text}${photosNote(job, seen)}`;
 }
 
 export function claudeArgs({ model, promptFile, mcpFile }) {
@@ -121,12 +131,12 @@ export function saveSession(job, value) {
 }
 
 /** 이어 가는 세션에 넘길 말: (설계가 바뀌었으면 그 알림) + 그 사이 달그락에서 오간 말 + 이번 말 */
-export function resumePrompt(job, saved, note = "") {
+export function resumePrompt(job, saved, note = "", seen = 0) {
   const history = job.history ?? [];
   const at = history.findLastIndex((m) => m.role !== "user" && mark(m.text) === saved?.last);
   const between = (at >= 0 ? history.slice(at + 1) : history.slice(-6)).filter((m) => m.text?.trim());
   const heading = at >= 0 ? "# 그 사이 달그락 대장간에서 오간 말" : "# 최근 달그락 대장간의 대화 (이미 아는 내용일 수 있어요)";
-  return [note, between.length ? `${heading}\n${between.map((m) => line({ ...m, text: String(m.text).slice(0, 2000) })).join("\n\n")}` : "", `${note || between.length ? "# 사용자의 이번 말\n" : ""}${job.text}${photosNote(job)}`].filter(Boolean).join("\n\n");
+  return [note, between.length ? `${heading}\n${between.map((m) => line({ ...m, text: String(m.text).slice(0, 2000) })).join("\n\n")}` : "", `${note || between.length ? "# 사용자의 이번 말\n" : ""}${job.text}${photosNote(job, seen)}`].filter(Boolean).join("\n\n");
 }
 
 const TURN_TIMEOUT_MS = 20 * 60_000;
@@ -208,11 +218,15 @@ export async function runClaudeTurn({ job, model, instructions, server, getDalgr
   const promptFile = join(dir, "instructions.md"); const mcpFile = join(dir, "mcp.json");
   const dalgrakServer = { type: "http", url: `${server}/api/mcp`, headers: { Authorization: `Bearer ${await getDalgrakToken()}` } };
   const common = { toolTitles, onDelta, onStatus, spawnImpl, signal };
+  // 이번 말에 붙은 사진. 설치된 Claude Code가 JSON 입력을 알 때만 넘긴다.
+  const images = (coding?.claude.features ?? installedFeatures()).streamInput ? jobImages(job) : [];
+  const withPhotos = (args) => (images.length ? [...args, ...INPUT_ARGS] : args);
+  if (images.length) onStatus(`사진 ${images.length}장을 함께 보는 중`);
   try {
     if (!coding) {
       writeFileSync(promptFile, `${instructions}\n\n# 이 대화의 작업 방식\n- 달그락 대장간 도구(mcp__dalgrak__…)와 웹 검색만 쓸 수 있어요. 이 컴퓨터의 파일을 읽거나 고치거나 명령을 실행하지 않아요.\n- 설계 결과는 말로만 하지 말고 반드시 달그락 도구로 기록해요.`, { mode: 0o600 });
       writeFileSync(mcpFile, JSON.stringify({ mcpServers: { dalgrak: dalgrakServer } }), { mode: 0o600 });
-      return (await runOnce({ ...common, args: claudeArgs({ model, promptFile, mcpFile }), cwd: dir, stdin: promptOf(job), timeoutMs: TURN_TIMEOUT_MS })).text;
+      return (await runOnce({ ...common, args: withPhotos(claudeArgs({ model, promptFile, mcpFile })), cwd: dir, stdin: stdinOf(promptOf(job, images.length), images), timeoutMs: TURN_TIMEOUT_MS })).text;
     }
     const settingsFile = join(dir, "settings.json");
     writeFileSync(promptFile, `${instructions}\n\n${coding.rules}\n- 설계 결과는 말로만 하지 말고 반드시 달그락 도구(mcp__dalgrak__…)로 기록해요.`, { mode: 0o600 });
@@ -223,9 +237,10 @@ export async function runClaudeTurn({ job, model, instructions, server, getDalgr
     const attempt = async (resume) => {
       const sessionId = resume ? saved.id : randomUUID();
       const args = claudeCodingArgs({ model, promptFile, mcpFile, settingsFile, sessionId, resume, canAsk: coding.claude.canAsk, features: coding.claude.features });
-      const stdin = resume ? resumePrompt(job, saved, coding.note) : [coding.note, promptOf(job)].filter(Boolean).join("\n\n");
+      const said = resume ? resumePrompt(job, saved, coding.note, images.length) : [coding.note, promptOf(job, images.length)].filter(Boolean).join("\n\n");
+      const stdin = stdinOf(said, images);
       onStatus(resume ? "지난 코드 작업을 이어서 하는 중" : "작업 폴더에서 코드 작업을 시작했어요");
-      const done = await runOnce({ ...common, args, cwd: coding.dir, stdin, timeoutMs: CODING_TIMEOUT_MS, activity: coding.activity });
+      const done = await runOnce({ ...common, args: withPhotos(args), cwd: coding.dir, stdin, timeoutMs: CODING_TIMEOUT_MS, activity: coding.activity });
       saveSession(job, { id: done.sessionId ?? sessionId, dir: coding.dir, last: mark(done.text), at: new Date().toISOString() });
       return done.text;
     };
