@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { buildInstructions, friendly, listModels, runTurn, TurnError } from "./agent.mjs";
 import * as dalgrak from "./dalgrak.mjs";
 import * as openai from "./openai-auth.mjs";
@@ -135,12 +136,20 @@ export const codingState = (setting = codingSetting()) => (setting === "on" || s
  * 서버에 건네는 인사. coding(코딩 권한 상태)은 서버가 받는다고 알려 준(features에 "coding") 뒤부터만 싣는다:
  * 옛 서버는 모르는 항목이 있으면 인사 전체를 400으로 거절한다.
  */
-export function helloOf({ context, version, features = [], account = openai.account()?.email, coding = codingSetting(), shape3d = null }) {
+/**
+ * 이 연결 앱 한 대의 이름표. 같은 계정으로 연결 앱을 여러 대(노트북과 키링 등) 켜면 서버는 가장 나중에 켠 쪽에 일을 준다.
+ * id는 켤 때마다 새로 만들고 저장하지 않는다. label은 운영체제와 칩 종류뿐이다(컴퓨터 이름은 보내지 않는다).
+ */
+const OS_NAME = { win32: "Windows", darwin: "macOS", linux: "Linux" };
+export const newDevice = ({ now = Date.now(), platform = process.platform, arch = process.arch } = {}) => ({ id: randomUUID(), startedAt: now, label: `${OS_NAME[platform] ?? platform} ${arch}`.slice(0, 60) });
+
+export function helloOf({ context, version, features = [], account = openai.account()?.email, coding = codingSetting(), shape3d = null, device = null }) {
   return {
     model: context.model, version,
     account: account ?? (context.models.some((m) => isClaudeModel(m.slug)) ? "Claude Code" : null),
     models: context.models.slice(0, 40).map((m) => ({ slug: String(m.slug).slice(0, 80), name: String(m.name).slice(0, 80) })),
     ...(Array.isArray(features) && features.includes("coding") ? { coding: codingState(coding) } : {}),
+    ...(device && Array.isArray(features) && features.includes("device") ? { device } : {}),
     // 그림으로 외형 만들기를 이 컴퓨터에서 할 수 있는지. GPU는 이름과 메모리 크기만 싣는다. 이것도 서버가 받는다고 한 뒤부터만.
     ...(Array.isArray(features) && features.includes("shape3d") && shape3d?.state ? { shape3d: { state: shape3d.state, ...(shape3d.gpu ? { gpu: { name: String(shape3d.gpu.name).slice(0, 80), vramMb: shape3d.gpu.vramMb ?? null } } : {}), ...(shape3d.reason ? { reason: String(shape3d.reason).slice(0, 300) } : {}) } } : {})
   };
@@ -154,7 +163,7 @@ export async function prepare(version) {
   return { serverInstructions: init.instructions ?? "", tools: tools.filter((tool) => tool.name !== "dalgeurak_guide"), guide, version, ...(await loadModels()) };
 }
 
-export async function serve({ version, log = console.log, signal, call = dalgrak.call, prepareImpl = prepare, handleImpl = handle, shape3dStatusImpl = shape3dStatus, shape3dImpl = handleShape3d }) {
+export async function serve({ version, log = console.log, signal, call = dalgrak.call, prepareImpl = prepare, handleImpl = handle, shape3dStatusImpl = shape3dStatus, shape3dImpl = handleShape3d, device = newDevice() }) {
   let context = await prepareImpl(version);
   let preparedAt = Date.now();
   log(`준비됐어요. 모델: ${context.model} · 달그락 도구 ${context.tools.length}개${engine() === "codex" ? " · Codex로 코드·파일 작업" : ""} · 코딩 권한: ${codingSetting() === "on" ? "켜짐" : codingSetting() === "off" ? "꺼짐" : "처음 쓸 때 이 창에서 물어요"}`);
@@ -163,18 +172,24 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
   let announced = null;
   // 서버가 알려 준 기능. 첫 인사는 옛 모양으로 하고, 응답에서 본 뒤부터 새 항목을 싣는다.
   let features = [];
+  // 다른 컴퓨터의 연결 앱이 일을 맡고 있어 이쪽은 기다리는 중인가
+  let waiting = false;
   while (!signal?.aborted) {
     try {
       const shape3d = features.includes("shape3d") ? await Promise.resolve(shape3dStatusImpl()).catch(() => ({ state: "unknown" })) : null;
-      const hello = helloOf({ context, version, features, shape3d });
+      const hello = helloOf({ context, version, features, shape3d, device });
       const response = await call("/api/helper/poll", hello, { timeoutMs: 40_000 });
       if (response.status === 404) throw Object.assign(new Error("이 달그락 대장간 서버는 아직 화면 안 대화를 지원하지 않아요. 서버가 업데이트된 뒤 다시 켜주세요."), { code: "unsupported_server" });
       // 새 항목을 실은 인사를 서버가 거절하면(서버가 옛것으로 돌아감) 다음 인사는 옛 모양으로 한다.
       if (response.status === 400) features = [];
       if (!response.ok) throw new Error(`poll ${response.status}`);
       failures = 0;
-      const { job, account, features: offered } = await response.json();
+      const { job, account, features: offered, standby } = await response.json();
       features = Array.isArray(offered) ? offered : [];
+      if (!!standby !== waiting) {
+        waiting = !!standby;
+        log(waiting ? `같은 계정의 다른 연결 앱${standby.lead ? `(${standby.lead})` : ""}이 더 나중에 켜져서 그쪽이 일을 맡고 있어요. 그쪽이 꺼지면 이 컴퓨터가 이어받아요. 이 컴퓨터로 받으려면 이 창을 닫고 다시 켜 주세요.` : "이제 이 컴퓨터가 일을 맡아요.");
+      }
       // 어느 달그락 계정에 붙어 있는지 한 번 알려 준다. 브라우저의 계정과 다르면 화면에는 꺼진 것으로 보인다.
       if (account && account !== announced) { announced = account; log(`달그락 계정: ${account} · 브라우저에서 다른 계정으로 로그인했다면 화면에 연결이 보이지 않아요. 그때는 이 창을 닫고 'npx github:1dyne/dalgrak-helper logout' 뒤에 다시 켜 주세요.`); }
       if (!job) continue;
