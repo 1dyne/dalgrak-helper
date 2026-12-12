@@ -42,6 +42,8 @@ export async function answer({ job, context, version, onDelta, onStatus, onActiv
   const model = context.models.some((m) => m.slug === job.model) ? job.model : context.model;
   const instructions = buildInstructions({ serverInstructions: context.serverInstructions, guide: context.guide, job });
   const claude = isClaudeModel(model);
+  // PDF는 Claude Code 방식만 읽는다. 다른 방식에서는 말없이 버리지 않고, 못 읽었다고 AI에게 알려 사용자에게 전하게 한다.
+  if (!claude && (job.docs ?? []).length) job = { ...job, text: `${job.text}\n\n(사용자가 PDF를 함께 보냈지만 이 방식에서는 PDF를 읽을 수 없어요. 필요한 부분을 글로 붙여 달라고 해주세요.)` };
   let coding = null; let offNote = "";
   if (job.projectId && (claude || which === "codex")) {
     try { const opened = await open({ job, engine: claude ? "claude" : "codex", onStatus, onApproval, tools: context.tools, log }); if (opened.off) offNote = opened.off; else coding = opened; }

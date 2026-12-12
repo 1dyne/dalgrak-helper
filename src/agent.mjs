@@ -100,7 +100,7 @@ const textOf = (output) => output.filter((item) => item.type === "message").flat
  * 요금제 사용 문서는 "모델이 받으면 글·사진·파일을 지원한다"고만 적는다. 실제 계정으로는 아직 확인하지 못했다.
  */
 export function userContent(job) {
-  const images = (job.images ?? []).filter((image) => typeof image?.dataUrl === "string" && /^data:image\/(png|jpeg|webp|gif);base64,/.test(image.dataUrl)).slice(0, 3);
+  const images = (job.images ?? []).filter((image) => typeof image?.dataUrl === "string" && /^data:image\/(png|jpeg|webp|gif);base64,/.test(image.dataUrl)).slice(0, 8);
   if (!images.length) return job.text;
   return [{ type: "input_text", text: job.text }, ...images.map((image) => ({ type: "input_image", image_url: image.dataUrl }))];
 }

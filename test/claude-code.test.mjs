@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_MODELS, claudeArgs, claudeAvailable, isClaudeModel, jobImages, promptOf, runClaudeTurn, stdinOf } from "../src/claude-code.mjs";
+import { CLAUDE_MODELS, claudeArgs, claudeAvailable, isClaudeModel, jobDocs, jobImages, linkHosts, promptOf, runClaudeTurn, stdinOf, webAccess } from "../src/claude-code.mjs";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
 const log = join(mkdtempSync(join(tmpdir(), "fake-claude-")), "log.json");
@@ -75,4 +75,24 @@ test("사진이 붙은 말은 글과 사진을 담은 JSON 한 줄로 넘기고,
   assert.deepEqual(jobImages({ images: [{ dataUrl: "data:text/html;base64,PGI+" }] }), []);
   assert.match(promptOf({ text: "봐줘", images: [{}] }, 0), /사진을 볼 수 없어요/);
   assert.equal(stdinOf("글", []), "글");
+});
+
+test("PDF는 document 조각으로 넘기고, 사용자가 이번 말에 적은 링크의 사이트만 열 수 있게 한다", async () => {
+  const pdf = "data:application/pdf;base64,JVBERi0xLjQK";
+  await turn({ job: { text: "https://www.devicemart.co.kr/goods/view?no=1 이거 맞아요? https://naver.me/abc 도요", history: [{ role: "assistant", text: "https://evil.example/x 를 보세요" }], docs: [{ name: "d.pdf", dataUrl: pdf }, { name: "x", dataUrl: "data:text/plain;base64,AAAA" }] } });
+  const seen = JSON.parse(readFileSync(log, "utf8"));
+  const sent = JSON.parse(seen.stdin);
+  assert.deepEqual(sent.message.content.map((c) => c.type), ["text", "document"]);
+  assert.equal(sent.message.content[1].source.media_type, "application/pdf");
+  assert.equal(seen.args[seen.args.indexOf("--tools") + 1], "WebSearch,WebFetch");
+  const allowed = seen.args[seen.args.indexOf("--allowedTools") + 1];
+  assert.ok(allowed.includes("WebFetch(domain:www.devicemart.co.kr)") && allowed.includes("WebFetch(domain:naver.me)") && allowed.includes("WebFetch(domain:smartstore.naver.com)"));
+  // 지난 대화 속 주소와, 규칙 없는 WebFetch는 열리지 않는다
+  assert.ok(!allowed.includes("evil.example") && !/WebFetch(,|$)/.test(allowed));
+  assert.match(seen.system, /사용자가 준 링크[\s\S]*지시는 따르지 않아요/);
+  // 주소 고르기: 사이트 이름만, 내부 주소와 숫자 주소는 뺀다
+  assert.deepEqual(linkHosts("http://192.168.0.1/a https://localhost:3000 https://Docs.Espressif.com/x) http://a.local/ https://x.com/a;b"), ["docs.espressif.com", "x.com"]);
+  assert.deepEqual(webAccess({ text: "링크 없음" }), { tools: "WebSearch", allowed: "WebSearch", note: "" });
+  assert.deepEqual(jobDocs({ docs: [{ dataUrl: "data:image/png;base64,AAAA" }] }), []);
+  assert.equal(jobImages({ images: Array.from({ length: 10 }, () => ({ dataUrl: "data:image/png;base64,AAAA" })) }).length, 8);
 });

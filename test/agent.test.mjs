@@ -96,7 +96,7 @@ test("사진이 있으면 지금 한 말에 사진 조각을 붙이고, 없으�
   assert.equal(userContent({ text: "안녕", images: [] }), "안녕");
   const png = "data:image/png;base64,AAAA";
   assert.deepEqual(userContent({ text: "이 부품이에요", images: [{ mediaType: "image/png", dataUrl: png }, { dataUrl: "https://example.com/x.png" }, { dataUrl: "data:text/html;base64,AAAA" }] }), [{ type: "input_text", text: "이 부품이에요" }, { type: "input_image", image_url: png }]);
-  assert.equal(userContent({ text: "넷", images: Array(5).fill({ dataUrl: png }) }).length, 4);
+  assert.equal(userContent({ text: "여덟", images: Array(10).fill({ dataUrl: png }) }).length, 9);
   let body;
   await runTurn({
     job: { ...job, images: [{ mediaType: "image/png", dataUrl: png }] }, model: "m", instructions: "i", tools, getToken: async () => "t", callTool: async () => ({ ok: true, text: "" }), onDelta() {}, onStatus() {},

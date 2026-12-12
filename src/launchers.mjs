@@ -17,7 +17,7 @@ export const binPath = () => fileURLToPath(new URL("../bin/dalgrak-helper.mjs", 
 /** 윈도우 명령줄의 한 칸. 빈 값·공백·따옴표·셸 기호가 있으면 따옴표로 싸고, 따옴표 앞과 끝의 역슬래시는 두 배로 적는다 */
 export function winArg(arg) {
   const text = String(arg);
-  if (text !== "" && !/[\s"&|<>^]/.test(text)) return text;
+  if (text !== "" && !/[\s"&|<>^()]/.test(text)) return text;
   return `"${text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
 }
 
