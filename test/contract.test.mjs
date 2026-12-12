@@ -263,3 +263,28 @@ test("작업 파일 받기: 서버 응답의 files·boards·skipped를 그대로
   assert.equal(await fetchWorkspaceFiles("p", { call: call({ ok: false, status: 429, json: async () => ({}) }) }), null);
   assert.deepEqual(await fetchWorkspaceFiles("p", { call: call({ ok: true, status: 200, json: async () => ({ files: [] }) }) }), { files: [], boards: null, skipped: [] });
 });
+
+test("인사: 기기 이름표는 서버가 받는다고 알려 준 뒤부터만 싣고, 컴퓨터 이름은 보내지 않는다", async () => {
+  const { newDevice } = await import("../src/relay.mjs");
+  const device = newDevice({ now: 1000, platform: "linux", arch: "arm64" });
+  assert.deepEqual({ ...device, id: "x" }, { id: "x", startedAt: 1000, label: "Linux arm64" });
+  assert.notEqual(device.id, newDevice().id);
+  const base = { context, version: "1.0.0", account: null, device };
+  assert.equal("device" in helloOf({ ...base, features: ["coding"] }), false);
+  assert.deepEqual(helloOf({ ...base, features: ["device"] }).device, device);
+});
+
+test("다른 연결 앱이 일을 맡고 있으면 기다린다고 한 번만 알리고, 이어받으면 다시 알린다", async () => {
+  const controller = new AbortController();
+  const logs = [];
+  const replies = [{ job: null, features: ["device"] }, { job: null, features: ["device"], standby: { lead: "Linux arm64" } }, { job: null, features: ["device"], standby: { lead: "Linux arm64" } }, { job: null, features: ["device"] }];
+  const hellos = [];
+  let n = 0;
+  await serve({ version: "1.0.0", log: (line) => logs.push(line), signal: controller.signal, prepareImpl: async () => context, handleImpl: async () => {}, shape3dStatusImpl: async () => null,
+    call: async (_path, hello) => { hellos.push(hello); const body = replies[n++]; if (n >= replies.length) controller.abort(); return { ok: true, status: 200, json: async () => body }; } });
+  assert.equal("device" in hellos[0], false);
+  assert.equal(hellos[1].device.id, hellos[2].device.id);
+  assert.equal(logs.filter((l) => l.includes("그쪽이 일을 맡고 있어요")).length, 1);
+  assert.match(logs.find((l) => l.includes("그쪽이 일을 맡고 있어요")), /Linux arm64/);
+  assert.equal(logs.filter((l) => l === "이제 이 컴퓨터가 일을 맡아요.").length, 1);
+});
