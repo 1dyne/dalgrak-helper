@@ -94,5 +94,5 @@ test("PDF는 document 조각으로 넘기고, 사용자가 이번 말에 적은 
   assert.deepEqual(linkHosts("http://192.168.0.1/a https://localhost:3000 https://Docs.Espressif.com/x) http://a.local/ https://x.com/a;b"), ["docs.espressif.com", "x.com"]);
   assert.deepEqual(webAccess({ text: "링크 없음" }), { tools: "WebSearch", allowed: "WebSearch", note: "" });
   assert.deepEqual(jobDocs({ docs: [{ dataUrl: "data:image/png;base64,AAAA" }] }), []);
-  assert.equal(jobImages({ images: Array.from({ length: 10 }, () => ({ dataUrl: "data:image/png;base64,AAAA" })) }).length, 8);
+  assert.equal(jobImages({ images: Array.from({ length: 25 }, () => ({ dataUrl: "data:image/png;base64,AAAA" })) }).length, 20);
 });

@@ -68,14 +68,14 @@ export function installedFeatures(spawnSyncImpl = spawnSync) {
 }
 
 const line = (m) => `${m.role === "user" ? "사용자" : m.agent ? `달그락(${m.agent})` : "달그락"}: ${m.text}`;
-// 사진과 PDF: 달그락 서버가 이번 말에 붙여 준 것(data URL. 몇 개까지인지는 서버가 정하고, 여기서는 사진 8장·PDF 2개에서 끊는다). Claude Code에는 글 대신 한 줄짜리 JSON 사용자 메시지로
+// 사진과 PDF: 달그락 서버가 이번 말에 붙여 준 것(data URL. 몇 개까지인지는 서버가 정하고, 여기서는 사진 20장·PDF 5개에서 끊는다). Claude Code에는 글 대신 한 줄짜리 JSON 사용자 메시지로
 // 넘겨야 사진이 간다(--input-format stream-json: 글과 image 조각의 배열). 2.1.346에서 실제 사진으로 확인했다.
 // 설치된 Claude Code가 그 옵션을 모르면(오래된 판) 예전처럼 글만 보내고, 사진을 못 봤다고 알려 준다.
 const IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/;
-export const jobImages = (job) => (job.images ?? []).map((image) => IMAGE_URL.exec(typeof image?.dataUrl === "string" ? image.dataUrl : "")).filter(Boolean).slice(0, 8).map((m) => ({ type: "image", source: { type: "base64", media_type: m[1], data: m[2] } }));
+export const jobImages = (job) => (job.images ?? []).map((image) => IMAGE_URL.exec(typeof image?.dataUrl === "string" ? image.dataUrl : "")).filter(Boolean).slice(0, 20).map((m) => ({ type: "image", source: { type: "base64", media_type: m[1], data: m[2] } }));
 // PDF는 document 조각으로 넘긴다(2.1.346에서 실제 PDF로 확인했다).
 const PDF_URL = /^data:application\/pdf;base64,([A-Za-z0-9+/]+={0,2})$/;
-export const jobDocs = (job) => (job.docs ?? []).map((doc) => PDF_URL.exec(typeof doc?.dataUrl === "string" ? doc.dataUrl : "")).filter(Boolean).slice(0, 2).map((m) => ({ type: "document", source: { type: "base64", media_type: "application/pdf", data: m[1] } }));
+export const jobDocs = (job) => (job.docs ?? []).map((doc) => PDF_URL.exec(typeof doc?.dataUrl === "string" ? doc.dataUrl : "")).filter(Boolean).slice(0, 5).map((m) => ({ type: "document", source: { type: "base64", media_type: "application/pdf", data: m[1] } }));
 
 // 링크: 사용자가 '이번 말'에 직접 적은 주소의 사이트만 열 수 있게 한다(WebFetch(domain:…) 허용 규칙, 실제로 확인했다).
 // 웹 읽기 전체(dalgrak-helper web on)는 여전히 꺼 둔다: 검색으로 찾은 아무 페이지나 열면 바깥 글이 AI를 속일 길이 넓어진다.

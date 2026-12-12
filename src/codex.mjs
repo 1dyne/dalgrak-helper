@@ -219,8 +219,8 @@ export function codexCodingArgs({ server, mailbox, node = process.execPath, bin 
   ];
 }
 
-/** 이번 말에 붙은 사진(data URL. 몇 장까지인지는 서버가 정하고, 여기서는 8장에서 끊는다)을 app-server의 image 입력으로 */
-export const codexImages = (job) => (job?.images ?? []).filter((image) => typeof image?.dataUrl === "string" && /^data:image\/(png|jpeg|webp|gif);base64,/.test(image.dataUrl)).slice(0, 8).map((image) => ({ type: "image", url: image.dataUrl }));
+/** 이번 말에 붙은 사진(data URL. 몇 장까지인지는 서버가 정하고, 여기서는 20장에서 끊는다)을 app-server의 image 입력으로 */
+export const codexImages = (job) => (job?.images ?? []).filter((image) => typeof image?.dataUrl === "string" && /^data:image\/(png|jpeg|webp|gif);base64,/.test(image.dataUrl)).slice(0, 20).map((image) => ({ type: "image", url: image.dataUrl }));
 
 function firstMessage({ job, instructions, dir, coding }) {
   return [
