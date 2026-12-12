@@ -293,3 +293,10 @@ test("프로젝트 폴더 이름은 폴더에 쓸 수 없는 글자를 바꾼다
   assert.equal(projectDir({ projectName: 'a/b:c*?"<>|' }, root), join(root, "a-b-c------"));
   assert.equal(projectDir({ projectId: "id-1" }, root), join(root, "id-1"));
 });
+
+test("사진은 app-server의 image 입력으로 넘긴다(사진이 아닌 것은 뺀다)", async () => {
+  const { codexImages } = await import("../src/codex.mjs");
+  const png = "data:image/jpeg;base64,/9j/4AAQ";
+  assert.deepEqual(codexImages({ images: [{ dataUrl: png }, { dataUrl: "data:text/html;base64,PGI+" }, {}] }), [{ type: "image", url: png }]);
+  assert.deepEqual(codexImages({}), []);
+});

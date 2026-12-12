@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("9.9.9 (Claude Code)"); process.exit(0); }
-if (args[0] === "--help") { console.log("  --permission-prompts <target>\n  --settings <file-or-json>\n  --setting-sources <sources>\n  -r, --resume [value]\n  --session-id <uuid>"); process.exit(0); }
+if (args[0] === "--help") { console.log("  --permission-prompts <target>\n  --settings <file-or-json>\n  --setting-sources <sources>\n  -r, --resume [value]\n  --session-id <uuid>\n  --input-format <format>"); process.exit(0); }
 const at = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
 const stdin = readFileSync(0, "utf8");
 const mcp = JSON.parse(readFileSync(at("--mcp-config"), "utf8"));

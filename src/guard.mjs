@@ -167,5 +167,5 @@ export const codingTools = ({ platform = process.platform, web = "WebSearch" } =
 /** `claude --help`에 그 옵션이 있는가 (버전마다 다른 옵션을 지어내 넘기지 않기 위해) */
 export function claudeFeatures(helpText) {
   const text = String(helpText ?? "");
-  return { permissionPrompts: text.includes("--permission-prompts"), settings: text.includes("--settings"), settingSources: text.includes("--setting-sources"), resume: text.includes("--resume"), sessionId: text.includes("--session-id") };
+  return { permissionPrompts: text.includes("--permission-prompts"), settings: text.includes("--settings"), settingSources: text.includes("--setting-sources"), resume: text.includes("--resume"), sessionId: text.includes("--session-id"), streamInput: text.includes("--input-format") };
 }

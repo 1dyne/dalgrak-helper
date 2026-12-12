@@ -71,7 +71,7 @@ test("Claude Code 권한 설정: 묻는 규칙·막는 규칙·폴더 밖 차단
   assert.equal(sandboxAvailable({ platform: "linux", has: (n) => n !== "socat" }), false);
   assert.equal(codingTools({ platform: "darwin" }), "Read,Write,Edit,Bash,WebSearch");
   assert.equal(codingTools({ platform: "win32", web: "WebSearch,WebFetch" }), "Read,Write,Edit,Glob,Grep,Bash,WebSearch,WebFetch");
-  assert.deepEqual(claudeFeatures("  --permission-prompts <target>\n  --settings <f>"), { permissionPrompts: true, settings: true, settingSources: false, resume: false, sessionId: false });
+  assert.deepEqual(claudeFeatures("  --permission-prompts <target>\n  --settings <f>"), { permissionPrompts: true, settings: true, settingSources: false, resume: false, sessionId: false, streamInput: false });
 });
 
 test("코딩 권한: 처음 한 번 묻고 기억한다. 창이 없으면 묻지 않고 꺼진 것으로 둔다", async () => {
