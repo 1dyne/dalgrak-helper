@@ -10,13 +10,33 @@ NVIDIA GPU(메모리 8GB 이상)가 있으면 그림 한 장으로 캐릭터 3D 
 
 ## 켜는 법
 
-### 1. Node.js 설치 (처음 한 번)
+### 한 줄로 설치하고 켜기 (추천)
 
-[nodejs.org](https://nodejs.org)에서 LTS 버전을 받아 설치해요.
+Node.js나 git이 없어도 돼요. 필요한 것은 이 한 줄이 알아서 받아요.
 
-### 2. 앱 켜기
+**맥** — “터미널”을 열고 아래를 붙여넣은 뒤 Enter를 눌러요.
 
-**두 번 눌러서 켜기 (추천)**
+```bash
+curl -fsSL https://raw.githubusercontent.com/1dyne/dalgrak-helper/main/install/install.sh | bash
+```
+
+**윈도우** — “명령 프롬프트”나 “PowerShell”을 열고 아래를 붙여넣은 뒤 Enter를 눌러요.
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/1dyne/dalgrak-helper/main/install/install.ps1 | iex"
+```
+
+- 관리자 권한을 쓰지 않아요. 내 계정 폴더(맥 `~/.dalgrak-helper`, 윈도우 `%LOCALAPPDATA%\dalgrak-helper`) 안에만 둬요.
+- Node.js 20 이상이 이미 있으면 그것을 쓰고, 없으면 nodejs.org에서 받아 그 폴더 안에 풀어요(받은 파일의 SHA-256을 확인해요).
+- 바탕화면에 **달그락 연결 앱** 바로가기가 생겨요. 다음부터는 그것을 두 번 누르면 켜져요.
+- 새 버전으로 바꾸려면 같은 한 줄을 다시 붙여넣어요. 지우려면 그 폴더와 바탕화면 바로가기를 지워요.
+- 무엇을 하는지는 [`install/install.sh`](install/install.sh), [`install/install.ps1`](install/install.ps1)에 그대로 있어요.
+
+### 다른 방법으로 켜기
+
+아래 두 방법은 Node.js가 먼저 있어야 해요([nodejs.org](https://nodejs.org)의 LTS 버전).
+
+**ZIP을 받아 두 번 눌러서 켜기**
 
 1. 이 페이지 위쪽의 초록색 **Code → Download ZIP**으로 내려받아 압축을 풀어요.
 2. `launch` 폴더에서 내 컴퓨터에 맞는 파일을 두 번 눌러요.
@@ -25,7 +45,7 @@ NVIDIA GPU(메모리 8GB 이상)가 있으면 그림 한 장으로 캐릭터 3D 
 
 맥에서 처음 누를 때 경고가 뜨면, 파일을 오른쪽 클릭 → **열기**를 한 번 해 주세요.
 
-**터미널로 켜기**
+**터미널로 켜기** (git도 있어야 해요)
 
 맥은 "터미널", 윈도우는 "PowerShell"을 열고 아래를 붙여넣어요.
 
@@ -33,7 +53,7 @@ NVIDIA GPU(메모리 8GB 이상)가 있으면 그림 한 장으로 캐릭터 3D 
 npx github:1dyne/dalgrak-helper
 ```
 
-### 3. 로그인하고 켜 두기
+### 로그인하고 켜 두기
 
 1. 브라우저가 열리면 **달그락 대장간**에 로그인하고 연결을 허용해요.
 2. 이어서 **ChatGPT**에 로그인하고 "ChatGPT 요금제 사용"을 허용해요.

@@ -1,0 +1,55 @@
+# 한 줄 설치 스크립트(install/)를 실제 맥·윈도우·리눅스에서 돌려 본다.
+# Node.js가 없는 컴퓨터처럼(DALGRAK_OWN_NODE=1) Node.js를 받아 풀고, 연결 앱을 받아 도움말이 뜨는지까지 확인한다.
+name: install
+on:
+  pull_request:
+    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/launchers.mjs"]
+  push:
+    branches: [main]
+    paths: ["install/**", ".github/workflows/install.yml"]
+permissions:
+  contents: read
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      DALGRAK_INSTALL_ONLY: "1"
+      DALGRAK_OWN_NODE: "1"
+      DALGRAK_HELPER_REF: ${{ github.head_ref || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 한 줄 설치처럼 파이프로 실행
+        run: cat install/install.sh | bash
+      - name: 받은 Node.js로 연결 앱이 뜨는지
+        run: |
+          "$HOME/.dalgrak-helper/node/bin/node" -v
+          "$HOME/.dalgrak-helper/node/bin/node" "$HOME/.dalgrak-helper/app/bin/dalgrak-helper.mjs" help
+          ls "$HOME/Desktop"
+      - name: 다시 실행해도 된다 (업데이트)
+        run: cat install/install.sh | bash
+  windows:
+    runs-on: windows-latest
+    env:
+      DALGRAK_INSTALL_ONLY: "1"
+      DALGRAK_OWN_NODE: "1"
+      DALGRAK_HELPER_REF: ${{ github.head_ref || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 한 줄 설치처럼 글을 받아 실행 (Windows PowerShell 5.1)
+        shell: powershell
+        run: Invoke-Expression (Get-Content -Raw -Encoding UTF8 install/install.ps1)
+      - name: 받은 Node.js로 연결 앱이 뜨는지
+        shell: powershell
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA "dalgrak-helper"
+          & "$root\node\node.exe" -v
+          & "$root\node\node.exe" "$root\app\bin\dalgrak-helper.mjs" help
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Get-ChildItem (Join-Path $env:USERPROFILE "Desktop") -Filter *.bat)) { Write-Host "no shortcut on Desktop"; exit 1 }
+      - name: 다시 실행해도 된다 (업데이트)
+        shell: powershell
+        run: Invoke-Expression (Get-Content -Raw -Encoding UTF8 install/install.ps1)
