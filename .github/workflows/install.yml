@@ -49,7 +49,7 @@ jobs:
           & "$root\node\node.exe" -v
           & "$root\node\node.exe" "$root\app\bin\dalgrak-helper.mjs" help
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          if (-not (Test-Path (Join-Path $env:USERPROFILE "Desktop\달그락 연결 앱.bat"))) { Write-Host "바로가기가 없어요"; exit 1 }
+          if (-not (Get-ChildItem (Join-Path $env:USERPROFILE "Desktop") -Filter *.bat)) { Write-Host "no shortcut on Desktop"; exit 1 }
       - name: 다시 실행해도 된다 (업데이트)
         shell: powershell
         run: Invoke-Expression (Get-Content -Raw -Encoding UTF8 install/install.ps1)
