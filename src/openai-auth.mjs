@@ -167,3 +167,5 @@ export async function logout() {
 }
 
 export const forget = () => remove(FILE);
+/** 쓸 수 없게 된 토큰만 지운다. 등록(client_id)은 남겨 다음 로그인이 다시 쓴다 */
+export const dropTokens = () => { const saved = account(); if (saved) write(FILE, { ...saved, access_token: null, refresh_token: null }); };

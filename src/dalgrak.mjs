@@ -43,7 +43,14 @@ export async function login({ print = console.log } = {}) {
 
 let refreshing = null;
 export async function accessToken(options) { return token(options); }
-async function token({ force = false } = {}) {
+/** rejected: 서버가 방금 거절한 열쇠. 있으면 새로 갱신한다 */
+async function token({ force = false, rejected = null } = {}) {
+  if (rejected) {
+    // 연결 앱이 둘 켜져 있으면 다른 쪽이 막 갱신하는 중일 수 있다. 잠깐 기다려 새 열쇠가 와 있으면 그것을 쓴다(서로 로그아웃시키지 않게).
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const now = link()?.access_token;
+    if (now && now !== rejected) return now;
+  }
   const saved = link();
   if (!saved?.access_token) throw new DalgrakError("signed_out", "달그락 대장간에 연결돼 있지 않아요.");
   const expiresAt = new Date(saved.saved_at).getTime() + saved.expires_in * 1000;
@@ -51,8 +58,15 @@ async function token({ force = false } = {}) {
   if (!saved.refresh_token) throw new DalgrakError("signed_out", "달그락 대장간에 다시 로그인해주세요.");
   refreshing ??= (async () => {
     try {
-      const response = await fetch(saved.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", client_id: saved.client_id, refresh_token: saved.refresh_token }) });
-      if (response.status === 400 || response.status === 401) { write(FILE, { ...saved, access_token: null, refresh_token: null }); throw new DalgrakError("signed_out", "달그락 대장간 연결이 만료됐어요. 다시 로그인해주세요."); }
+      // 시간 제한이 없으면 잠자기에서 깨어난 뒤 죽은 연결을 몇 분씩 붙들고 있는다.
+      const response = await fetch(saved.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", client_id: saved.client_id, refresh_token: saved.refresh_token }), signal: AbortSignal.timeout(20_000) });
+      if (response.status === 400 || response.status === 401) {
+        // 연결 앱이 둘 켜져 있으면 다른 쪽이 방금 새 열쇠로 바꿔 두었을 수 있다. 그때는 그것을 쓰고, 지우지 않는다.
+        const now = link();
+        if (now?.access_token && now.refresh_token && now.refresh_token !== saved.refresh_token) return now.access_token;
+        write(FILE, { ...saved, access_token: null, refresh_token: null });
+        throw new DalgrakError("signed_out", "달그락 대장간 연결이 만료됐어요. 다시 로그인해주세요.");
+      }
       const tokens = await json(response);
       write(FILE, { ...saved, access_token: tokens.access_token, refresh_token: tokens.refresh_token ?? saved.refresh_token, expires_in: tokens.expires_in ?? 3600, saved_at: new Date().toISOString() });
       return tokens.access_token;
@@ -63,8 +77,10 @@ async function token({ force = false } = {}) {
 
 /** 달그락 서버에 로그인한 채로 요청한다. 401이면 토큰을 한 번 바꿔 다시 한다. */
 export async function call(path, body, { signal, timeoutMs = 40_000 } = {}) {
+  let bearer = null;
   for (let attempt = 0; ; attempt++) {
-    const response = await fetch(`${server()}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await token({ force: attempt > 0 })}` }, body: JSON.stringify(body), signal: signal ?? AbortSignal.timeout(timeoutMs) });
+    bearer = await token({ force: attempt > 0, rejected: bearer });
+    const response = await fetch(`${server()}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body), signal: signal ?? AbortSignal.timeout(timeoutMs) });
     if (response.status === 401 && attempt === 0) continue;
     if (response.status === 401) throw new DalgrakError("signed_out", "달그락 대장간에 다시 로그인해주세요.");
     return response;
@@ -76,9 +92,11 @@ export async function call(path, body, { signal, timeoutMs = 40_000 } = {}) {
  * 보내는 곳은 언제나 로그인한 달그락 서버다.
  */
 export async function uploadBytes(path, bytes, { contentType = "application/octet-stream", signal, timeoutMs = 120_000 } = {}) {
+  let bearer = null;
   for (let attempt = 0; ; attempt++) {
+    bearer = await token({ force: attempt > 0, rejected: bearer });
     const limit = AbortSignal.timeout(timeoutMs);
-    const response = await fetch(`${server()}${path}`, { method: "POST", headers: { "content-type": contentType, authorization: `Bearer ${await token({ force: attempt > 0 })}` }, body: bytes, signal: signal ? AbortSignal.any([signal, limit]) : limit });
+    const response = await fetch(`${server()}${path}`, { method: "POST", headers: { "content-type": contentType, authorization: `Bearer ${bearer}` }, body: bytes, signal: signal ? AbortSignal.any([signal, limit]) : limit });
     if (response.status === 401 && attempt === 0) continue;
     if (response.status === 401) throw new DalgrakError("signed_out", "달그락 대장간에 다시 로그인해주세요.");
     return response;
@@ -121,3 +139,6 @@ mcp.callToolData = async (name, args) => {
 };
 
 export const logout = () => remove(FILE);
+
+/** 쓸 수 없게 된 열쇠만 지운다. 어느 서버에 붙어 있었는지는 남긴다 */
+export const dropTokens = () => { const saved = link(); if (saved) write(FILE, { ...saved, access_token: null, refresh_token: null }); };

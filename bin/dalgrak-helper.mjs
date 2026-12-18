@@ -5,7 +5,7 @@ import * as openai from "../src/openai-auth.mjs";
 import { USAGE_URL } from "../src/agent.mjs";
 import { ENGINES, engine, loadModels, serve, setEngine, setModel } from "../src/relay.mjs";
 import { claudeAvailable } from "../src/claude-code.mjs";
-import { APP_NAME, autostartFile, removeFile, shortcutFile, writeFile } from "../src/launchers.mjs";
+import { APP_NAME, autostartFile, calmConsole, removeFile, shortcutFile, windowsDesktop, writeFile } from "../src/launchers.mjs";
 import { INSTALL_HINT } from "../src/codex.mjs";
 import { configDir, read as readSetting, storageKind, write as writeSetting } from "../src/store.mjs";
 import { webReadOn } from "../src/claude-code.mjs";
@@ -96,7 +96,7 @@ async function main() {
     return;
   }
   if (command === "install-shortcut") {
-    const path = writeFile(shortcutFile());
+    const path = writeFile(shortcutFile({ desktopDir: process.platform === "win32" ? windowsDesktop() : null }));
     say(`바탕화면에 바로가기를 만들었어요: ${path}\n두 번 누르면 ${APP_NAME}이 켜져요.`);
     return;
   }
@@ -183,15 +183,47 @@ async function main() {
     return;
   }
   if (command !== "start") { say(HELP); process.exitCode = 1; return; }
+  calmConsole();
   await ensureLogins();
-  const stop = new AbortController();
+  let stop = new AbortController();
   process.on("SIGINT", () => { say("\n연결 앱을 꺼요. 다시 켜면 이어서 대화할 수 있어요."); stop.abort(); process.exit(0); });
   const log = (line) => say(`[${new Date().toLocaleTimeString()}] ${line}`);
-  // 펌웨어 컴파일은 대화와 나란히 따로 돈다(답을 만드는 동안에도 컴파일할 수 있게).
-  const compiling = noCompile ? null : startCompiling({ log, signal: stop.signal });
   if (noCompile) log("이번에는 펌웨어 만들기 없이 대화만 이어요(--no-compile).");
-  try { await serve({ version, log, signal: stop.signal }); }
-  finally { stop.abort(); await compiling; }
+  // 로그인이 풀려도 앱을 끄지 않는다. 그 자리에서 브라우저를 다시 열어 이어 간다.
+  let waits = 0;
+  for (;;) {
+    let again = true;
+    // 펌웨어 컴파일은 대화와 나란히 따로 돈다(답을 만드는 동안에도 컴파일할 수 있게).
+    const compiling = noCompile ? null : startCompiling({ log, signal: stop.signal });
+    try { await serve({ version, log, signal: stop.signal }); return; }
+    catch (error) {
+      // 컴퓨터를 막 켰거나 잠에서 깨어 인터넷이 아직 없을 때, 서버가 새로 뜨는 중일 때. 끄지 않고 기다린다.
+      if (notReachable(error)) {
+        if (waits === 0) log("달그락 대장간에 닿지 않아요. 인터넷이 연결되면 저절로 이어져요.");
+        again = false;
+      } else if (error?.code !== "signed_out") throw error;
+      else if (error instanceof openai.AuthError) openai.dropTokens(); else dalgrak.dropTokens();
+      if (again) log("로그인이 풀려서 다시 연결해요. 브라우저에 열리는 화면에서 허용해 주세요.");
+    } finally { stop.abort(); await compiling; }
+    if (again) { waits = 0; await loginAgain(); }
+    else await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, 3000 * 2 ** waits++)));
+    stop = new AbortController();
+  }
+}
+
+/** 잠깐 닿지 않는 것인가(기다리면 풀린다). 로그인이나 설정의 문제면 아니다 */
+const notReachable = (error) => error instanceof TypeError && /fetch failed|network|terminated/i.test(error.message) || ["TimeoutError", "AbortError"].includes(error?.name) || error?.code === "mcp_error" || /^http_5/.test(error?.code ?? "");
+
+/** 다시 로그인한다. 자리를 비워 시간이 지났으면 끄지 않고, 사람이 돌아와 Enter를 누를 때까지 기다린다 */
+async function loginAgain() {
+  for (;;) {
+    try { return await ensureLogins(); }
+    catch (error) {
+      if (!interactive()) throw error;
+      say(error?.message ?? "로그인하지 못했어요.");
+      if (await askLine("준비되면 Enter를 눌러 다시 로그인해요. ", { timeoutMs: 24 * 60 * 60_000 }) === null) throw error;
+    }
+  }
 }
 
 main().catch((error) => { console.error(error?.message ?? "알 수 없는 오류가 났어요."); process.exitCode = 1; });
