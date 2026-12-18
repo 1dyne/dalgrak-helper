@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,12 +31,41 @@ export function shellLaunch(command, args = [], platform = process.platform) {
   return { command: [/\s/.test(command) ? `"${command}"` : command, ...args.map(winArg)].join(" "), args: [], shell: true };
 }
 
+/** 윈도우 PowerShell에 넘길 글. 따옴표가 깨지지 않게 통째로 감싼다(-EncodedCommand) */
+const encoded = (script) => ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
+
+/**
+ * 윈도우의 진짜 바탕화면 폴더. OneDrive 백업을 켠 컴퓨터는 바탕화면이 OneDrive 안에 있어서,
+ * 내 폴더\\Desktop에 만든 바로가기는 화면에 보이지 않는다. 알아내지 못하면 null.
+ */
+export function windowsDesktop(spawnSyncImpl = spawnSync) {
+  try {
+    // 폴더 이름이 한글("바탕 화면")일 수 있어 글자 방식에 상관없는 base64로 받는다
+    const r = spawnSyncImpl("powershell", encoded("[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath('Desktop')))"), { encoding: "utf8", timeout: 20_000, windowsHide: true });
+    const path = r.status === 0 ? Buffer.from(String(r.stdout).trim(), "base64").toString("utf8") : "";
+    return /^([A-Za-z]:\\|\\\\)/.test(path) ? path : null;
+  } catch { return null; }
+}
+
+/**
+ * 윈도우의 옛 명령 창은 안을 한 번 누르기만 해도 '선택' 상태가 되어 프로그램이 멈춘다(빠른 편집).
+ * 연결 앱이 멈춘 것처럼 보이고 실제로 연결도 끊긴다. 이 창에서만 끈다. 안 되면 그대로 둔다.
+ */
+export function calmConsole({ platform = process.platform, tty = Boolean(process.stdin.isTTY), spawnSyncImpl = spawnSync } = {}) {
+  if (platform !== "win32" || !tty) return false;
+  const script = `$k = Add-Type -PassThru -Namespace Dalgrak -Name Con -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m); [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);'
+$h = $k::GetStdHandle(-10); $m = [uint32]0
+if (-not $k::GetConsoleMode($h, [ref]$m)) { exit 1 }
+if (-not $k::SetConsoleMode($h, ($m -band (-bnot [uint32]0x40)) -bor [uint32]0x80)) { exit 1 }`;
+  try { return spawnSyncImpl("powershell", encoded(script), { stdio: ["inherit", "ignore", "ignore"], timeout: 20_000 }).status === 0; } catch { return false; }
+}
+
 const here = (platform) => (platform === "win32" ? win32.join : join);
 const q = (text) => `"${String(text).replace(/"/g, '\\"')}"`;
 const xml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** @returns {{ path: string, content: string, mode: number }} 바탕화면에 둘 바로가기 */
-export function shortcutFile({ platform = process.platform, home = homedir(), node = process.execPath, bin = binPath(), env = process.env } = {}) {
+export function shortcutFile({ platform = process.platform, home = homedir(), node = process.execPath, bin = binPath(), env = process.env, desktopDir = null } = {}) {
   const j = here(platform);
   if (platform === "darwin") {
     return { path: j(home, "Desktop", `${APP_NAME}.command`), mode: 0o755, content: `#!/bin/bash
@@ -49,7 +79,7 @@ fi
 ` };
   }
   if (platform === "win32") {
-    const desktop = j(env.USERPROFILE || home, "Desktop", `${APP_NAME}.bat`);
+    const desktop = j(desktopDir || j(env.USERPROFILE || home, "Desktop"), `${APP_NAME}.bat`);
     return { path: desktop, mode: 0o644, content: ["@echo off", "chcp 65001 >nul", `title ${APP_NAME}`, `${q(node)} ${q(bin)}`, "if errorlevel 1 (", "  echo.", "  echo 문제가 생겨 멈췄어요. 위 글을 확인한 뒤 아무 키나 누르면 창이 닫혀요.", "  pause >nul", ")", ""].join("\r\n") };
   }
   const desktop = env.XDG_DESKTOP_DIR || j(home, "Desktop");
