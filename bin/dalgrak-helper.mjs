@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import * as dalgrak from "../src/dalgrak.mjs";
 import * as openai from "../src/openai-auth.mjs";
 import { USAGE_URL } from "../src/agent.mjs";
 import { ENGINES, engine, loadModels, serve, setEngine, setModel } from "../src/relay.mjs";
-import { claudeAvailable } from "../src/claude-code.mjs";
-import { APP_NAME, autostartFile, calmConsole, removeFile, shortcutFile, windowsDesktop, writeFile } from "../src/launchers.mjs";
+import { claudeAvailable, claudeLoggedIn, claudeLogin, forgetClaude } from "../src/claude-code.mjs";
+import { APP_NAME, autostartCommands, autostartFile, binPath, calmConsole, removeFile, shortcutFile, uninstallFile, windowsDesktop, writeFile } from "../src/launchers.mjs";
+import { appendLog, checkHealth, clearRun, logPath, logTail, readStatus, running, writeRun, writeStatus } from "../src/health.mjs";
+import { installInfo, makeUpdater, setUpdate, updateSetting, writeInstallInfo } from "../src/update.mjs";
+import { dialogOn } from "../src/dialog.mjs";
 import { INSTALL_HINT } from "../src/codex.mjs";
 import { configDir, read as readSetting, storageKind, write as writeSetting } from "../src/store.mjs";
 import { webReadOn } from "../src/claude-code.mjs";
@@ -16,7 +20,11 @@ import { workRoot } from "../src/workspace.mjs";
 import * as shape3d from "../src/shape3d.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const say = (text = "") => console.log(text);
+const background = process.env.DALGRAK_BACKGROUND === "1";
+// 뒤에서 돌 때는 창이 없다. 적을 것은 파일(helper.log)에 적는다.
+const say = (text = "") => { if (background) appendLog(text); else console.log(text); };
+const RESTART = 75;
+const LINK_TEXT = { connected: "연결됨", reconnecting: "다시 연결 중", signed_out: "달그락 로그인 필요" };
 
 const HELP = `${APP_NAME} ${version}
 내 컴퓨터에서 돌면서, 내 ChatGPT 요금제나 Claude 구독으로 달그락 대장간 대화를 이어줘요.
@@ -30,7 +38,10 @@ const HELP = `${APP_NAME} ${version}
   dalgrak-helper engine <responses|codex>
                                    답을 만드는 방식을 정해요. codex는 내 컴퓨터에서 코드·파일 작업을 해요
   dalgrak-helper install-shortcut  바탕화면에 두 번 눌러 켜는 바로가기를 만들어요
-  dalgrak-helper autostart <on|off> 컴퓨터에 로그인할 때 함께 켜지게 하거나 꺼요
+  dalgrak-helper autostart <on|off> 컴퓨터를 켤 때 창 없이 함께 켜지게 하거나 꺼요 (켜면 바로 뒤에서 켜져요)
+  dalgrak-helper stop              뒤에서 돌고 있는 연결 앱을 꺼요
+  dalgrak-helper update <on|off|now> 새 버전으로 스스로 바꿀지 (기본: 켜짐. 설치 파일로 깐 경우에만 바꿔요)
+  dalgrak-helper uninstall         함께 켜기·바로가기·로그인 정보·설치 폴더를 지워요 (만든 프로젝트 파일은 남겨요)
   dalgrak-helper compile on|off    화면의 "펌웨어 만들기"를 이 컴퓨터에서 할지 (처음 쓸 때 한 번 물어요)
   dalgrak-helper --no-compile      이번에는 펌웨어 만들기 없이 대화만 이어요
   dalgrak-helper coding on|off     AI가 이 컴퓨터의 프로젝트 작업 폴더에서 코드를 만들고 돌려도 될지 (처음 쓸 때 한 번 물어요)
@@ -70,6 +81,9 @@ async function main() {
   if (["help", "--help", "-h"].includes(command)) return say(HELP);
   if (command === "status") {
     const d = dalgrak.link(); const o = openai.account();
+    const run = running(); const st = readStatus();
+    say(`지금: ${run ? `켜져 있어요${run.background ? " (뒤에서)" : ""} · ${LINK_TEXT[st?.link] ?? "확인 중"}${st?.state === "login" ? " · AI 로그인 필요" : ""}` : "꺼져 있어요"}`);
+    say(`버전: ${version}${installInfo() ? ` · 새 버전으로 스스로 바꾸기: ${updateSetting() === "on" ? "켜짐" : "꺼짐"}` : ""}`);
     say(`달그락 대장간: ${d?.access_token ? `연결됨 (${d.server})` : "연결 안 됨"}`);
     say(`답을 만드는 방식: ${engine()}`);
     say(`로그인 정보 보관: ${storageKind()}`);
@@ -97,14 +111,55 @@ async function main() {
   }
   if (command === "install-shortcut") {
     const path = writeFile(shortcutFile({ desktopDir: process.platform === "win32" ? windowsDesktop() : null }));
+    const info = installInfo();
+    if (info) { try { writeFile(uninstallFile({ root: info.root })); } catch { /* 없어도 된다 */ } }
     say(`바탕화면에 바로가기를 만들었어요: ${path}\n두 번 누르면 ${APP_NAME}이 켜져요.`);
     return;
   }
   if (command === "autostart") {
     if (argument !== "on" && argument !== "off") throw new Error("이렇게 써주세요: dalgrak-helper autostart on 또는 dalgrak-helper autostart off");
     const file = autostartFile({ logDir: configDir() });
-    if (argument === "on") say(`컴퓨터에 로그인할 때 함께 켜지게 했어요: ${writeFile(file)}\n다음 로그인부터 적용돼요. 처음 한 번은 직접 켜서 로그인을 마쳐 주세요.`);
-    else say(removeFile(file) ? "함께 켜지지 않게 했어요." : "함께 켜지게 해 둔 것이 없어요.");
+    if (argument === "on") {
+      const path = writeFile(file);
+      const started = startBackground(path);
+      say(`컴퓨터를 켤 때 함께 켜지게 했어요: ${path}\n${started ? "지금도 뒤에서 켰어요. 창은 닫아도 돼요." : "다음에 컴퓨터를 켤 때부터 적용돼요."}`);
+      // 설치 파일이 본다: 지금 뒤에서 켜지 못했으면 그 창에서 직접 켠다
+      if (!started) process.exitCode = 3;
+    } else {
+      for (const [cmd, ...args] of autostartCommands({ path: file.path }).off) spawnSync(cmd, args, { stdio: "ignore" });
+      say(removeFile(file) ? "함께 켜지지 않게 했어요." : "함께 켜지게 해 둔 것이 없어요.");
+    }
+    return;
+  }
+  if (command === "stop") return say(stopRunning() ? "연결 앱을 껐어요." : "켜져 있는 연결 앱이 없어요.");
+  if (command === "update") {
+    if (argument === "on" || argument === "off") { setUpdate(argument); return say(argument === "on" ? "새 버전이 나오면 스스로 바꿔요." : "스스로 바꾸지 않아요. 새 버전은 설치 파일을 다시 열어 받아요."); }
+    if (argument !== "now") throw new Error("이렇게 써주세요: dalgrak-helper update on | off | now");
+    const info = installInfo();
+    if (!info) return say("설치 파일로 깐 연결 앱이 아니라서 스스로 바꾸지 않아요.");
+    const news = await makeUpdater({ current: version, info, firstDelayMs: 0, setting: () => "on", log: say })();
+    return say(news?.updated ? `새 버전(${news.updated})으로 바꿨어요. 켜져 있는 연결 앱은 다음에 한가할 때 새 버전으로 다시 켜져요.` : "지금이 가장 새 버전이에요.");
+  }
+  if (command === "note-install") { writeInstallInfo({ repo: argument || undefined, ref: argv.filter((a) => a !== "--no-compile")[2] || undefined }); return; }
+  if (command === "uninstall") {
+    stopRunning();
+    const auto = autostartFile({ logDir: configDir() });
+    for (const [cmd, ...args] of autostartCommands({ path: auto.path }).off) spawnSync(cmd, args, { stdio: "ignore" });
+    removeFile(auto);
+    removeFile(shortcutFile({ desktopDir: process.platform === "win32" ? windowsDesktop() : null }));
+    try { await openai.logout(); } catch { /* 지우기는 계속한다 */ }
+    const config = configDir();
+    const info = installInfo();
+    rmSync(config, { recursive: true, force: true });
+    say(`함께 켜기, 바탕화면 바로가기, 로그인 정보(${config})를 지웠어요.`);
+    if (info) {
+      // 설치 폴더에는 지금 돌고 있는 Node.js가 들어 있다. 윈도우는 쓰는 중인 파일을 못 지우므로, 이 창이 닫힌 뒤에 지우게 맡긴다.
+      if (process.platform === "win32") spawn("cmd", ["/c", `ping -n 4 127.0.0.1 >nul & rmdir /s /q "${info.root}"`], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+      else rmSync(info.root, { recursive: true, force: true });
+      say(`설치 폴더(${info.root})를 지웠어요.`);
+    }
+    say(`만든 프로젝트 파일(${workRoot()})은 그대로 두었어요. 달그락 대장간의 '내 계정'에서 이 컴퓨터의 연결도 끊을 수 있어요.`);
+    rmSync(config, { recursive: true, force: true });
     return;
   }
   if (command === "logout") {
@@ -183,32 +238,144 @@ async function main() {
     return;
   }
   if (command !== "start") { say(HELP); process.exitCode = 1; return; }
+  if (!argv.includes("--child")) return supervise(argv);
   calmConsole();
-  await ensureLogins();
-  let stop = new AbortController();
-  process.on("SIGINT", () => { say("\n연결 앱을 꺼요. 다시 켜면 이어서 대화할 수 있어요."); stop.abort(); process.exit(0); });
   const log = (line) => say(`[${new Date().toLocaleTimeString()}] ${line}`);
+  let stop = new AbortController();
+  const quit = () => { say("\n연결 앱을 꺼요. 다시 켜면 이어서 대화할 수 있어요."); stop.abort(); process.exit(0); };
+  process.on("SIGINT", quit); process.on("SIGTERM", quit);
+  writeStatus({ link: dalgrak.link()?.access_token ? "reconnecting" : "signed_out", state: "ok", version, background });
+  await loginAgain();
   if (noCompile) log("이번에는 펌웨어 만들기 없이 대화만 이어요(--no-compile).");
+  if (!background) log("이 창을 켜 둔 동안 달그락 대장간(어느 기기에서든)에서 대화할 수 있어요.");
+  const updater = makeUpdater({ current: version, log });
+  const onLink = (link, state) => { const before = readStatus(); if (before?.link !== link || before?.state !== state) writeStatus({ link, state, version, background }); };
   // 로그인이 풀려도 앱을 끄지 않는다. 그 자리에서 브라우저를 다시 열어 이어 간다.
   let waits = 0;
   for (;;) {
     let again = true;
     // 펌웨어 컴파일은 대화와 나란히 따로 돈다(답을 만드는 동안에도 컴파일할 수 있게).
     const compiling = noCompile ? null : startCompiling({ log, signal: stop.signal });
-    try { await serve({ version, log, signal: stop.signal }); return; }
+    try { await serve({ version, log, signal: stop.signal, updater, onLink, onNeedLogin: (health) => void askAiLogin(health, log) }); return; }
     catch (error) {
+      // 새 버전으로 바꿨다: 감시자가 새 코드로 다시 켠다.
+      if (error?.code === "restart") { writeStatus({ link: "reconnecting", state: "updating", version, background }); stop.abort(); await compiling; process.exit(RESTART); }
       // 컴퓨터를 막 켰거나 잠에서 깨어 인터넷이 아직 없을 때, 서버가 새로 뜨는 중일 때. 끄지 않고 기다린다.
       if (notReachable(error)) {
         if (waits === 0) log("달그락 대장간에 닿지 않아요. 인터넷이 연결되면 저절로 이어져요.");
+        writeStatus({ link: "reconnecting", version, background });
         again = false;
       } else if (error?.code !== "signed_out") throw error;
       else if (error instanceof openai.AuthError) openai.dropTokens(); else dalgrak.dropTokens();
-      if (again) log("로그인이 풀려서 다시 연결해요. 브라우저에 열리는 화면에서 허용해 주세요.");
+      if (again) { writeStatus({ link: "signed_out", version, background }); log("로그인이 풀려서 다시 연결해요. 브라우저에 열리는 화면에서 허용해 주세요."); }
     } finally { stop.abort(); await compiling; }
-    if (again) { waits = 0; await loginAgain(); }
+    if (again) {
+      waits = 0;
+      // 뒤에서 도는 중에 브라우저가 갑자기 열리면 놀란다. 먼저 알림 창으로 알리고 연다.
+      if (background && dialogOn()) await askLine("달그락 대장간 로그인이 풀렸어요. 확인을 누르면 브라우저에서 다시 연결해요.", { timeoutMs: 24 * 60 * 60_000 });
+      await loginAgain();
+    }
     else await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, 3000 * 2 ** waits++)));
     stop = new AbortController();
   }
+}
+
+// ── 감시자 ───────────────────────────────────────────────────────────────────
+// `start`는 작은 감시자로 뜨고, 실제 일은 자식 프로세스(start --child)가 한다.
+//   - 자식이 새 버전으로 바꾸고 75로 끝나면 바로 다시 켠다(디스크의 새 코드가 돈다).
+//   - 뒤에서 도는 중에 자식이 죽으면 조금 기다렸다 다시 켠다(5초에서 5분까지 늘린다).
+//   - 이 컴퓨터에서 이미 돌고 있으면 또 켜지 않고, 지금 상태를 보여 준다.
+
+async function supervise(argv) {
+  const other = running();
+  if (other) {
+    if (!background) { showRunning(other); await pauseIfWindow(); }
+    return;
+  }
+  writeRun({ background, startedAt: new Date().toISOString(), child: null });
+  const beat = setInterval(() => writeRun(), 30_000);
+  let child = null; let ending = false; let crashes = 0;
+  const end = (signal) => { ending = true; try { child?.kill(signal); } catch { /* 끝남 */ } if (!child) { clearRun(); process.exit(0); } };
+  // 창에서 Ctrl+C를 누르면 자식도 같은 신호를 받는다. 자식이 인사하고 끝나기를 기다린다.
+  process.on("SIGINT", () => { ending = true; });
+  process.on("SIGTERM", () => end("SIGTERM"));
+  process.on("SIGHUP", () => end("SIGHUP"));
+  try {
+    for (;;) {
+      const startedAt = Date.now();
+      const code = await new Promise((resolve) => {
+        child = spawn(process.execPath, [binPath(), "start", "--child", ...argv.filter((a) => a !== "start")], { stdio: "inherit", windowsHide: true });
+        writeRun({ child: child.pid });
+        child.on("error", () => resolve(1));
+        child.on("exit", (exitCode, signal) => resolve(signal ? 1 : exitCode ?? 1));
+      });
+      child = null;
+      if (ending || code === 0) { process.exitCode = 0; return; }
+      if (code === RESTART) { crashes = 0; continue; }
+      if (!background) { process.exitCode = code; return; }
+      // 뒤에서 도는 중: 오래 돌다 죽었으면 처음부터 센다
+      crashes = Date.now() - startedAt > 10 * 60_000 ? 1 : crashes + 1;
+      const waitMs = Math.min(5 * 60_000, 5000 * 2 ** Math.min(crashes - 1, 6));
+      appendLog(`[${new Date().toLocaleTimeString()}] 멈췄어요(코드 ${code}). ${Math.round(waitMs / 1000)}초 뒤에 다시 켜요.`);
+      writeStatus({ link: "reconnecting", version, background });
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      if (ending) return;
+    }
+  } finally { clearInterval(beat); clearRun(); }
+}
+
+function showRunning(run) {
+  const st = readStatus();
+  console.log(`${APP_NAME}이 이미 켜져 있어요${run.background ? " (뒤에서 돌고 있어요)" : ""}.`);
+  console.log(`지금: ${LINK_TEXT[st?.link] ?? "확인 중"}${st?.state === "login" ? " · AI 로그인 필요" : st?.state === "updating" ? " · 업데이트 중" : ""}`);
+  const tail = logTail(8);
+  if (run.background && tail.length) console.log(`\n최근 기록 (${logPath()})\n${tail.map((l) => `  ${l}`).join("\n")}`);
+  console.log("\n끄려면: dalgrak-helper stop · 컴퓨터를 켤 때 함께 켜지지 않게: dalgrak-helper autostart off");
+}
+const pauseIfWindow = async () => { if (interactive() && !dialogOn()) await askLine("Enter를 누르면 창이 닫혀요. ", { timeoutMs: 10 * 60_000 }); };
+
+/** 뒤에서 도는 연결 앱을 끈다. 감시자와 자식을 함께 끈다(윈도우는 부모를 꺼도 자식이 남는다) */
+function stopRunning() {
+  const run = running({ self: -1 });
+  if (!run) return false;
+  for (const pid of [run.pid, run.child]) { if (pid && pid !== process.pid) { try { process.kill(pid, "SIGTERM"); } catch { /* 이미 꺼짐 */ } } }
+  return true;
+}
+
+/** 함께 켜기를 켠 그 자리에서 뒤에서 켠다. 맥은 launchd에 올리고(바로 켜진다), 그 밖은 창 없는 프로세스를 띄운다 */
+function startBackground(path) {
+  if (running()) stopRunning();
+  const commands = autostartCommands({ path }).on;
+  if (commands.length) {
+    let ok = true;
+    commands.forEach(([cmd, ...args], i) => { const r = spawnSync(cmd, args, { stdio: "ignore" }); if (i === commands.length - 1 && r.status !== 0) ok = false; });
+    return ok;
+  }
+  try {
+    spawn(process.execPath, [binPath(), "start"], { detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, DALGRAK_BACKGROUND: "1" } }).unref();
+    return true;
+  } catch { return false; }
+}
+
+/** AI 로그인이 필요해졌을 때: 한 번 묻고, 좋다고 하면 Claude Code의 로그인 화면(브라우저)을 연다 */
+let askingLogin = false;
+async function askAiLogin(health, log) {
+  if (askingLogin || health?.what !== "claude" || !interactive()) return;
+  askingLogin = true;
+  try {
+    const answer = await askLine("Claude에 로그인돼 있지 않아요. 로그인 화면을 열까요? 브라우저에서 로그인하면 달그락에서 바로 대화할 수 있어요. (y/n) ", { timeoutMs: 24 * 60 * 60_000 });
+    if (!isYes(answer)) {
+      // Claude를 쓰지 않는 사람: ChatGPT 요금제로 이을 수 있다
+      if (answer !== null && isYes(await askLine("그러면 ChatGPT 요금제로 연결할까요? 브라우저에서 로그인하고 'ChatGPT 요금제 사용'을 허용하면 돼요. (y/n) ", { timeoutMs: 60 * 60_000 }))) {
+        try { await openai.login({ print: log }); log(openai.planEnabled() ? "ChatGPT에 연결됐어요." : "ChatGPT 요금제 사용이 허용되지 않았어요."); } catch (error) { log(error?.message ?? "ChatGPT에 연결하지 못했어요."); }
+      }
+      return;
+    }
+    log("Claude 로그인 화면을 열어요.");
+    await claudeLogin({ stdio: background ? "ignore" : "inherit" });
+    forgetClaude();
+    log(claudeLoggedIn() ? "Claude에 로그인됐어요." : "아직 로그인되지 않았어요. 달그락 화면의 안내를 봐 주세요.");
+  } finally { askingLogin = false; }
 }
 
 /** 잠깐 닿지 않는 것인가(기다리면 풀린다). 로그인이나 설정의 문제면 아니다 */
@@ -219,9 +386,13 @@ async function loginAgain() {
   for (;;) {
     try { return await ensureLogins(); }
     catch (error) {
-      if (!interactive()) throw error;
+      // 인터넷이 아직 없으면(컴퓨터를 막 켰을 때) 조금 뒤에 다시 한다
+      if (notReachable(error)) { await new Promise((resolve) => setTimeout(resolve, 15_000)); continue; }
       say(error?.message ?? "로그인하지 못했어요.");
-      if (await askLine("준비되면 Enter를 눌러 다시 로그인해요. ", { timeoutMs: 24 * 60 * 60_000 }) === null) throw error;
+      // 뒤에서 도는 중에는 끄지 않는다(꺼지면 다시 켜지면서 브라우저 창이 자꾸 열린다). 물을 수 있으면 묻고, 없으면 한 시간 뒤에 다시 한다.
+      if (!interactive()) { if (!background) throw error; await new Promise((resolve) => setTimeout(resolve, 60 * 60_000)); continue; }
+      const answer = await askLine(background ? "달그락 대장간에 로그인해야 해요. 확인을 누르면 브라우저가 열려요." : "준비되면 Enter를 눌러 다시 로그인해요. ", { timeoutMs: 24 * 60 * 60_000 });
+      if (answer === null && !background) throw error;
     }
   }
 }

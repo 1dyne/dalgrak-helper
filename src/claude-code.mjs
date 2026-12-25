@@ -1,8 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, win32 } from "node:path";
 import { TurnError } from "./agent.mjs";
 import { sha256 } from "./approvals.mjs";
 import { BENCH_TITLES, PERMISSION_TOOL } from "./bench.mjs";
@@ -43,17 +43,62 @@ export const INSTALL_HINT = "Claude Code가 설치돼 있지 않아요. https://
 export const webReadOn = () => process.env.DALGRAK_WEB_READ === "on" || read("settings.json")?.webRead === true;
 const webTools = () => (webReadOn() ? "WebSearch,WebFetch" : "WebSearch");
 export const isClaudeModel = (slug) => typeof slug === "string" && slug.startsWith(CLAUDE_PREFIX);
-const bin = () => process.env.DALGRAK_CLAUDE_BIN || "claude";
 const windows = process.platform === "win32";
+/**
+ * Claude Code가 있을 만한 자리. 창 없이 뒤에서 켜지면(컴퓨터를 켤 때 함께 켜짐) 터미널에서 쓰던 PATH가 없어
+ * 이름만으로는 못 찾는다. 공식 설치(~/.local/bin), 옛 설치(~/.claude/local), npm, Homebrew 자리를 차례로 본다.
+ */
+export function claudeCandidates({ platform = process.platform, home = homedir(), env = process.env } = {}) {
+  if (platform === "win32") {
+    const user = env.USERPROFILE || home; const appData = env.APPDATA || win32.join(user, "AppData", "Roaming");
+    return [win32.join(user, ".local", "bin", "claude.exe"), win32.join(appData, "npm", "claude.cmd"), win32.join(user, ".claude", "local", "claude.exe")];
+  }
+  return [join(home, ".local", "bin", "claude"), join(home, ".claude", "local", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude", join(home, ".npm-global", "bin", "claude")];
+}
+/** 쓸 claude 실행 파일. 정해 준 것(DALGRAK_CLAUDE_BIN)이 먼저, 그다음 PATH의 claude, 없으면 있을 만한 자리 */
+export function locateClaude({ env = process.env, exists = existsSync, onPath = (name) => spawnSync(name, ["--version"], { timeout: 15_000, shell: windows, windowsHide: true, stdio: "ignore" }).status === 0, candidates = claudeCandidates({ env }) } = {}) {
+  if (env.DALGRAK_CLAUDE_BIN) return env.DALGRAK_CLAUDE_BIN;
+  try { if (onPath("claude")) return "claude"; } catch { /* 아래에서 찾는다 */ }
+  return candidates.find((path) => exists(path)) ?? "claude";
+}
+let located = null;
+const bin = () => process.env.DALGRAK_CLAUDE_BIN || (located ??= locateClaude());
+/** 다시 찾게 한다(방금 설치했을 때) */
+export const forgetClaude = () => { located = null; features = null; };
 // 윈도우의 claude는 .cmd라 셸을 거쳐야 실행된다. 셸을 거칠 때는 빈 값과 공백을 따옴표로 지킨다.
 const quote = (args) => args.map(winArg);
 // 셸을 거칠 때는 명령과 인자를 한 줄로 만들어 넘긴다(인자를 따로 주면 Node가 경고를 찍는다).
-const launch = (args) => (windows ? [`${bin()} ${quote(args).join(" ")}`, []] : [bin(), args]);
+const launch = (args) => (windows ? [`${winArg(bin())} ${quote(args).join(" ")}`, []] : [bin(), args]);
 
 /** 이 컴퓨터에서 Claude Code를 쓸 수 있는가(설치 여부만 본다. 로그인은 Claude Code의 일이다) */
 export function claudeAvailable(spawnSyncImpl = spawnSync) {
   try { const [command, rest] = launch(["--version"]); const result = spawnSyncImpl(command, rest, { encoding: "utf8", timeout: 15_000, shell: windows, windowsHide: true }); return result.status === 0 && /claude/i.test(String(result.stdout)); }
   catch { return false; }
+}
+
+/**
+ * Claude Code에 로그인돼 있는가. `claude auth status --json`의 loggedIn만 읽는다(계정이나 열쇠는 읽지 않는다).
+ * @returns {boolean|null} 알 수 없으면(옛 버전, 실행 실패) null
+ */
+export function claudeLoggedIn(spawnSyncImpl = spawnSync) {
+  try {
+    const [command, rest] = launch(["auth", "status", "--json"]);
+    const result = spawnSyncImpl(command, rest, { encoding: "utf8", timeout: 20_000, shell: windows, windowsHide: true });
+    const value = JSON.parse(String(result.stdout ?? ""))?.loggedIn;
+    return typeof value === "boolean" ? value : null;
+  } catch { return null; }
+}
+/** 로그인 화면을 연다(`claude auth login`: 브라우저가 열린다). 끝날 때까지 기다린다. 로그인은 Claude Code가 하고, 이 앱은 열쇠를 보지 않는다 */
+export function claudeLogin({ spawnImpl = spawn, stdio = "inherit", timeoutMs = 10 * 60_000 } = {}) {
+  return new Promise((resolve) => {
+    try {
+      const [command, rest] = launch(["auth", "login"]);
+      const child = spawnImpl(command, rest, { stdio, shell: windows, windowsHide: true });
+      const timer = setTimeout(() => { try { child.kill(); } catch { /* 끝남 */ } }, timeoutMs);
+      child.on("error", () => { clearTimeout(timer); resolve(false); });
+      child.on("close", (code) => { clearTimeout(timer); resolve(code === 0); });
+    } catch { resolve(false); }
+  });
 }
 
 let features = null;

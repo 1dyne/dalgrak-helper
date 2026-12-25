@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { read, write } from "./store.mjs";
+import { dialogOn, nativeAsk } from "./dialog.mjs";
 
 // 사람에게 묻는 일을 한곳에 모은다: 코딩 권한을 처음 열 때의 동의, 그리고 AI가 하려는
 // 위험할 수 있는 일(허용 목록에 없는 명령, 보드에 올리기, 라이브러리 받기, 기기에 설치하기)의 확인.
@@ -27,6 +28,11 @@ let asking = Promise.resolve();
  */
 export function askLine(question, { timeoutMs = ASK_TIMEOUT_MS, input = process.stdin, output = process.stdout } = {}) {
   const run = async () => {
+    // 창 없이 뒤에서 도는 중이면 운영체제의 알림 창으로 묻는다(dialog.mjs). 고른 단추를 터미널에서 친 글자로 바꿔 돌려준다.
+    if (input === process.stdin && !process.stdin.isTTY && dialogOn()) {
+      const picked = await nativeAsk({ text: question, buttons: dialogButtons(question), timeoutSec: timeoutMs / 1000 });
+      return picked === null ? null : ["n", "y", "a"][picked];
+    }
     const rl = createInterface({ input, output });
     rl.on("SIGINT", () => { rl.close(); process.emit("SIGINT"); });
     try { return await rl.question(`\n${question}`, { signal: AbortSignal.timeout(timeoutMs) }); }
@@ -38,6 +44,9 @@ export function askLine(question, { timeoutMs = ASK_TIMEOUT_MS, input = process.
   return result;
 }
 
+/** 알림 창의 단추. 첫 단추(기본)는 언제나 거절이고, 순서는 n · y · a 다 */
+export const dialogButtons = (question) => (/y = /.test(question) ? ["안 돼요", "이번만", ...(/a = /.test(question) ? ["항상"] : [])] : /\(y\/n\)/.test(question) ? ["아니요", "예"] : ["닫기", "확인"]);
+
 export const isYes = (answer) => /^\s*(y|yes|네|예|응|ㅇ)\s*$/i.test(String(answer ?? ""));
 export const isAlways = (answer) => /^\s*(a|always|항상)\s*$/i.test(String(answer ?? ""));
 /** 예/아니오 질문. true | false | null(대답 없음) */
@@ -45,7 +54,8 @@ export async function askYesNo(question, options) {
   const answer = await askLine(question, options);
   return answer === null ? null : isYes(answer);
 }
-export const interactive = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
+/** 사람에게 물을 수 있는가: 터미널 창이 있거나, 뒤에서 돌며 알림 창을 띄울 수 있거나 */
+export const interactive = () => Boolean(process.stdin.isTTY && process.stdout.isTTY) || dialogOn();
 
 // ── 코딩 권한(처음 한 번) ────────────────────────────────────────────────────
 

@@ -59,15 +59,22 @@ npx github:1dyne/dalgrak-helper
 2. 이어서 **ChatGPT**에 로그인하고 "ChatGPT 요금제 사용"을 허용해요.
 3. 창에 "준비됐어요"가 뜨면 달그락 대장간 화면에서 대화를 시작해요.
 
-창을 닫으면 대화가 멈춰요. 기록·설계·파일은 달그락 대장간에 그대로 남고, 다시 켜면 이어져요. 로그인은 한 번 하면 다시 묻지 않아요.
+한 줄 설치로 깔았다면 연결 앱은 창 없이 뒤에서 돌아요. 설치 창은 닫아도 되고, 컴퓨터를 켜면 함께 켜져요. 연결이 끊기면 스스로 다시 잇고, 새 버전이 나오면 스스로 바꿔요. 지금 상태는 달그락 대장간 화면의 표시(연결됨 · 다시 연결 중 · 업데이트 중 · 로그인 필요 · 꺼짐)로 보여요.
+
+위험한 일의 허락은 화면(웹)이 아니라 이 컴퓨터에 뜨는 작은 창에서만 받아요. 기본으로 눌리는 단추는 항상 "거절"이에요.
+
+`npx`나 `dalgrak-helper start`로 직접 켰다면 그 창을 닫을 때 대화가 멈춰요. 기록·설계·파일은 달그락 대장간에 그대로 남고, 다시 켜면 이어져요. 로그인은 한 번 하면 다시 묻지 않아요.
 
 ## 더 편하게
 
 | 하고 싶은 것 | 명령 |
 |---|---|
 | 바탕화면에 바로가기 만들기 | `dalgrak-helper install-shortcut` |
-| 컴퓨터를 켤 때 함께 켜기 | `dalgrak-helper autostart on` (끄려면 `off`) |
+| 컴퓨터를 켤 때 함께 켜기 | `dalgrak-helper autostart on` (끄려면 `off`). 지금도 바로 뒤에서 켜요 |
+| 뒤에서 도는 연결 앱 끄기 | `dalgrak-helper stop` |
 | 연결 상태 보기 | `dalgrak-helper status` |
+| 스스로 새 버전으로 바꾸기 끄기 · 켜기 · 지금 하기 | `dalgrak-helper update off` · `on` · `now` |
+| 모두 지우기 | `dalgrak-helper uninstall` (바탕화면의 "달그락 지우기"를 두 번 눌러도 돼요) |
 | 쓸 수 있는 모델 보기 · 정하기 | `dalgrak-helper models` · `dalgrak-helper model <이름>` |
 | 펌웨어 만들기 켜기 · 끄기 | `dalgrak-helper compile on` · `dalgrak-helper compile off` |
 | 이번에는 펌웨어 만들기 없이 켜기 | `dalgrak-helper --no-compile` |
