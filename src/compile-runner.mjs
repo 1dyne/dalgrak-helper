@@ -4,6 +4,7 @@ import { webAskOn } from "./web-ask.mjs";
 import * as dalgrak from "./dalgrak.mjs";
 import { configDir, read, write } from "./store.mjs";
 import { compileLoop, makeConsent, realDeps } from "./compile.mjs";
+import { pickToolHome } from "./toolhome.mjs";
 
 // 컴파일 고리를 연결 앱의 진짜 부품(달그락 로그인, 설정 파일, 터미널 질문)에 잇는다.
 // 컴파일 자체는 compile.mjs에 있다.
@@ -12,8 +13,13 @@ import { compileLoop, makeConsent, realDeps } from "./compile.mjs";
 export const compileSetting = () => read("settings.json")?.compile;
 const setCompile = (value) => write("settings.json", { ...(read("settings.json") ?? {}), compile: value });
 
-/** 이 앱 전용 arduino 폴더. 도구·보드 지원 파일·설정이 모두 여기에만 있다 */
-export const arduinoDir = () => join(configDir(), "arduino");
+/** 이 앱 전용 arduino 폴더. 도구·보드 지원 파일·설정이 모두 여기에만 있다. 윈도에서 경로에 한글이 들면 짧은 영문 자리로 바꾼다(toolhome.mjs) */
+let home = null;
+export function arduinoDir() {
+  const base = join(configDir(), "arduino");
+  if (home?.base !== base) home = { base, dir: pickToolHome({ base, read: () => read("settings.json")?.toolHome, remember: (toolHome) => write("settings.json", { ...(read("settings.json") ?? {}), toolHome }) }) };
+  return home.dir;
+}
 
 /** 서버에 보내는 함수. 연결 앱의 달그락 OAuth 토큰을 그대로 쓴다 */
 const api = {

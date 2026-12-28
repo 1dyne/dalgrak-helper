@@ -119,7 +119,7 @@ test("인사: coding은 서버가 받는다고 알려 준 뒤부터만 싣는다
   } finally { globalThis.setTimeout = realTimeout; }
   assert.deepEqual(hellos.map((h) => h.coding), [undefined, "ask", "ask", undefined, undefined]);
   assert.deepEqual(handled, ["j1"]);
-  for (const h of hellos) assert.deepEqual(Object.keys(h).filter((k) => !["model", "version", "account", "models", "coding"].includes(k)), [], "서버의 인사 모양에 없는 항목은 싣지 않는다");
+  for (const h of hellos) assert.deepEqual(Object.keys(h).filter((k) => !["model", "version", "account", "models", "coding", "wait"].includes(k)), [], "서버의 인사 모양에 없는 항목은 싣지 않는다");
 });
 
 const CLI = `/app/arduino/arduino-cli-${ARDUINO_CLI_VERSION}/arduino-cli`;

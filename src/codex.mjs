@@ -203,7 +203,7 @@ export async function uploadFiles({ job, dir, paths, callTool }) {
 // ── 한 번의 턴 ────────────────────────────────────────────────────────────────
 
 /** 코드 작업 턴에 Codex에 넘기는 설정(-c). 글자 값은 TOML 문자열로 적는다(JSON 문자열과 같은 따옴표·이스케이프) */
-export function codexCodingArgs({ server, mailbox, node = process.execPath, bin = binPath(), canAsk = false }) {
+export function codexCodingArgs({ server, mailbox, node = process.execPath, bin = binPath(), canAsk = false, headers = {} }) {
   const t = (value) => JSON.stringify(String(value));
   return [
     "-c", 'sandbox_mode="workspace-write"',
@@ -213,6 +213,7 @@ export function codexCodingArgs({ server, mailbox, node = process.execPath, bin 
     "-c", `approval_policy="${canAsk ? "on-request" : "never"}"`,
     "-c", `mcp_servers.dalgrak.url=${t(`${server}/api/mcp`)}`,
     "-c", 'mcp_servers.dalgrak.bearer_token_env_var="DALGRAK_TOKEN"',
+    ...(Object.keys(headers).length ? ["-c", `mcp_servers.dalgrak.http_headers={ ${Object.entries(headers).map(([k, v]) => `${t(k)} = ${t(v)}`).join(", ")} }`] : []),
     "-c", `mcp_servers.dalgrak_bench.command=${t(node)}`,
     "-c", `mcp_servers.dalgrak_bench.args=[${t(bin)}, "bench-mcp"]`,
     "-c", `mcp_servers.dalgrak_bench.env={ DALGRAK_BENCH_MAILBOX = ${t(mailbox)} }`
@@ -349,7 +350,7 @@ export async function runCodexTurn({ job, model, instructions, getToken, callToo
     if (result.threadId) saveThread(job, result.threadId);
     // 문서: 토큰을 새로 받았으면 app-server를 다시 띄우고 thread/resume으로 잇는다.
     // 실패의 이유가 토큰인지는 알 수 없으므로, 아무 글도 나오지 않은 실패에 한해 한 번만 그렇게 한다.
-    if (result.status !== "completed" && !result.streamed) {
+    if (result.status !== "completed" && !result.streamed && !signal?.aborted) {
       onStatus("Codex를 다시 켜서 이어가는 중");
       result = await attempt({ ...common, token: await getToken({ force: true }), resumeId: result.threadId });
       if (result.threadId) saveThread(job, result.threadId);

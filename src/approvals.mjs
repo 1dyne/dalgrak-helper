@@ -123,16 +123,16 @@ export const CODING_LATER_MS = 30 * 60_000;
  * 창이 없어 묻지 못했을 때(no_window)를 알린다.
  * @returns {Promise<{ on: boolean, why: string }>} why: on | off | later | no_window | no_answer
  */
-const codingLater = { until: 0 };
+// 함께 도는 여러 일이 같은 물음을 두 번 띄우지 않게, 묻는 중인 것(pending)도 이 앱 전체에서 하나만 둔다.
+const codingLater = { until: 0, pending: null };
 export function makeCodingConsent({ get = codingSetting, set = setCoding, ask = confirmPerson, canAsk = canAskPerson, web = webAskOn, now = Date.now, root, later = codingLater }) {
-  let pending = null;
   return async (say = async () => {}, onApproval = async () => {}) => {
     const value = get();
     if (value === "on") return { on: true, why: "on" };
     if (value === "off") return { on: false, why: "off" };
     if (web() && now() < later.until) return { on: false, why: "later" };
     if (!canAsk()) { await tell(onApproval, "no_window", "coding", CODING_LABEL); return { on: false, why: "no_window" }; }
-    pending ??= (async () => {
+    later.pending ??= (async () => {
       await say(web() ? "코딩 권한 허락을 기다리는 중 (처음 한 번만 물어요)" : "컴퓨터의 연결 앱 창에서 코딩 권한을 허락해 주세요 (처음 한 번만 물어요)");
       await tell(onApproval, "waiting", "coding", CODING_LABEL);
       // 묻다가 문제가 나도 화면이 "기다리는 중"에 머물지 않게, 결과는 꼭 알린다.
@@ -145,8 +145,8 @@ export function makeCodingConsent({ get = codingSetting, set = setCoding, ask = 
         state = answer ? "allowed" : "denied";
         return { on: answer, why: answer ? "on" : "off" };
       } finally { await tell(onApproval, state, "coding", CODING_LABEL); }
-    })().finally(() => { pending = null; });
-    return pending;
+    })().finally(() => { later.pending = null; });
+    return later.pending;
   };
 }
 

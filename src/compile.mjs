@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
+import { withLock } from "./locks.mjs";
+import { TOOL_TROUBLE_TEXT, plainPath, toolTrouble } from "./toolhome.mjs";
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
@@ -183,7 +185,8 @@ const tail = (r) => (r.stderr || r.stdout || "").trim().slice(-300);
  * deps: run, download(url, file) → sha256, fetchText(url), extract(archive, dir, {zip}), exists, mkdir, rm, rename, chmod,
  *       platform, arch, arduinoDir, cliConfig, writeText, consent(say) → boolean (허락 안 받을 상황이면 CompileFailure를 던져도 된다), say(text)
  */
-export async function ensureArduinoCli(deps) {
+export const ensureArduinoCli = (deps) => withLock(`arduino:${deps.arduinoDir}`, () => prepareCli(deps), { onWait: () => { void Promise.resolve(deps.say("다른 일이 펌웨어 도구를 준비하고 있어 기다려요.")).catch(() => {}); } });
+async function prepareCli(deps) {
   const asset = arduinoCliAsset(deps.platform, deps.arch);
   const dir = join(deps.arduinoDir, `arduino-cli-${ARDUINO_CLI_VERSION}`);
   const cli = join(dir, asset.binary);
@@ -292,7 +295,7 @@ export async function ensureCore(cli, job, deps, { repair = false } = {}) {
   if (now.ready && !repair) return false;
   if (!(await deps.consent(deps.say))) throw new CompileFailure("보드 지원 파일 내려받기를 허락하지 않으셨어요. 쓰려면 'dalgrak-helper compile on'을 실행하고 다시 눌러 주세요.", "consent_denied");
   return installingTools(deps, async (waited) => {
-    if (waited) { now = await look(); if (now.ready) return true; }
+    if (waited) { now = await look(); if (now.ready) return false; }
     const target = want ? `${job.core}@${want}` : job.core;
     const { installed } = now;
     const broken = !!installed && (repair || now.missing.length > 0);
@@ -414,7 +417,7 @@ export async function compileOne(rawJob, deps) {
     const log = clip(`${r.stdout}\n${r.stderr}`.trim());
     if (r.timedOut) return { ok: false, log: clip(`error: 컴파일이 ${TIMEOUTS.compile / 60_000}분을 넘겨 멈췄어요.\n${log}`), images: [] };
     if (r.coreHeader) return { ok: false, log: clip(`error: ${coreHeaderText(r.coreHeader)}\n${log}`), images: [] };
-    if (r.code !== 0) return { ok: false, log, images: [] };
+    if (r.code !== 0) return { ok: false, log: toolTrouble(log) ? clip(`error: ${TOOL_TROUBLE_TEXT}\n${log}`) : log, images: [] };
     const bootApp0 = ESP_CHIPS.has(job.chip) ? await findBootApp0(deps, build, job.core) : null;
     if (ESP_CHIPS.has(job.chip) && !bootApp0) await deps.say("boot_app0.bin을 찾지 못해 빼고 올려요. 처음 올리는 보드면 괜찮아요.");
     const images = collectImages(job, await deps.listDir(out).then((names) => names.map((n) => join(out, n))), bootApp0);
@@ -561,7 +564,12 @@ async function folderBytes(dir) {
 export function realDeps({ arduinoDir, consent, log = () => {} }) {
   const env = { ...process.env, ARDUINO_UPDATER_ENABLE_NOTIFICATION: "false" };
   for (const k of Object.keys(env)) if (/^ARDUINO_(DIRECTORIES|BOARD_MANAGER|CONFIG_FILE|LIBRARY|NETWORK)/.test(k)) delete env[k];
+  // 컴파일러와 올리는 도구는 임시 폴더에도 파일을 만든다. 윈도 사용자 이름이 한글이면 그 폴더도 못 쓰므로 도구 폴더 안으로 돌린다
+  const temp = process.platform === "win32" && !plainPath(tmpdir()) ? join(arduinoDir, "t") : null;
+  if (temp) { env.TEMP = env.TMP = temp; try { mkdirSync(temp, { recursive: true }); } catch { /* 폴더를 못 만들면 명령이 이유를 말한다 */ } }
+  const buildRoot = join(arduinoDir, "b");
   return {
+    toolEnv: env,
     platform: process.platform,
     arch: process.arch,
     arduinoDir,
@@ -584,13 +592,14 @@ export function realDeps({ arduinoDir, consent, log = () => {} }) {
     missingCore: (core, version) => missingCoreFiles({ arduinoDir, exists: existsSync, listDir: (p) => readdir(p) }, core, version),
     stagedBytes: () => folderBytes(join(arduinoDir, "staging")),
     // 작업대의 빌드 자리. 짧고 영문인 경로여야 한다: 윈도의 컴파일러는 260자가 넘거나 한글이 든 경로에서 파일을 못 찾곤 한다
-    buildRoot: join(arduinoDir, "b"),
+    buildRoot,
     mkdir: (p) => mkdir(p, { recursive: true, mode: 0o700 }).then(() => {}),
     rm: (p) => rm(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }),
     rename: (a, b) => rename(a, b),
     chmod: (p, mode) => (process.platform === "win32" ? Promise.resolve() : chmod(p, mode)),
-    mkdtemp: () => mkdtemp(join(tmpdir(), "dalgrak-compile-")),
-    writeText: (p, text) => writeFile(p, text, { mode: 0o600 }),
+    mkdtemp: async () => { await mkdir(buildRoot, { recursive: true, mode: 0o700 }); return mkdtemp(join(buildRoot, "j-")); },
+    // 같은 내용이면 다시 쓰지 않는다: 다른 일이 컴파일하며 읽는 설정 파일을 잠깐이라도 비우지 않게.
+    writeText: async (p, text) => { if (existsSync(p) && await readFile(p, "utf8").catch(() => null) === text) return; await writeFile(p, text, { mode: 0o600 }); },
     readBytes: async (p) => { const s = await stat(p); if (s.size > LIMITS.imageBytes) throw new CompileFailure(`결과 파일이 너무 커요(${Math.round(s.size / 1024)}KB).`, "too_large"); return new Uint8Array(await readFile(p)); },
     listDir: (p) => readdir(p)
   };

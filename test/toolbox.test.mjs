@@ -9,6 +9,7 @@ import { createBench, listenFor } from "../src/bench.mjs";
 import { newActivity } from "../src/workspace.mjs";
 import { onYield, portBusyFor, resetPort, session, yieldPort } from "../src/session.mjs";
 import { PINNED_CORES, installingTools, lockFile, missingCoreFiles, missingCoreHeader, usingTools } from "../src/toolbox.mjs";
+import { pickToolHome, toolTrouble } from "../src/toolhome.mjs";
 
 // 화면의 '올리기'(compileOne)와 AI의 작업대(bench)가 도구 상자 하나를 함께 쓴다.
 // 여기서는 둘이 서로를 깨뜨리지 않는지, 덜 깔린 코어를 스스로 고치는지를 본다.
@@ -154,4 +155,56 @@ test("화면이 보드를 쓰려고 하면 작업대는 읽기를 멈추고, 그
   assert.ok(Date.now() - at < 3000); assert.equal(r.ok, false); assert.match(r.text, /화면에서 보드에 올리는 중이라 포트를 비켜/);
   assert.match((await bench.handle("bench_upload", { ...w.ask, port: "/dev/ttyACM0" })).text, /포트를 비켜/);
   assert.equal(w.s.compiles, 0); assert.equal(opened, 1);
+});
+
+// ── 한글이 든 경로 (윈도) ──
+const KO = "C:\\Users\\홍길동\\.config\\dalgrak-helper\\arduino";
+function fakeWin({ icacls = "ok", short = null, there = [], data = true } = {}) {
+  const calls = []; const dirs = new Set(there);
+  return { calls, dirs, sys: { name: () => "dalgrak-abcd1234", exists: (p) => dirs.has(p) || (data && p === `${KO}\\data`), rename: (a, b) => calls.push(["rename", a, b]), rm: (p) => { calls.push(["rm", p]); dirs.delete(p); },
+    mkdir: (p, o) => { if (!o?.recursive && dirs.has(p)) throw new Error("EEXIST"); dirs.add(p); },
+    run: (cmd, args) => { calls.push([cmd, ...args]); return /whoami/.test(cmd) ? '"pc\\user","S-1-5-21-1-2-3-1001"\r\n' : /icacls/.test(cmd) ? icacls : /cmd/i.test(cmd) ? short : null; } } };
+}
+const ENV = { ProgramData: "C:\\ProgramData", SystemRoot: "C:\\Windows" };
+
+test("윈도 사용자 이름이 한글이면 도구를 짧은 영문 자리에 두고, 받아 둔 것은 옮긴다", () => {
+  const w = fakeWin(); let kept;
+  const dir = pickToolHome({ base: KO, platform: "win32", env: ENV, remember: (d) => { kept = d; }, sys: w.sys });
+  assert.equal(dir, "C:\\ProgramData\\dalgrak-abcd1234"); assert.equal(kept, dir);
+  assert.deepEqual(w.calls.find((c) => /icacls/.test(c[0])).slice(1), [dir, "/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"], "나와 시스템만 연다");
+  assert.deepEqual(w.calls.filter((c) => c[0] === "rename"), [["rename", `${KO}\\data`, `${dir}\\data`]]);
+  // 다음부터는 기억한 자리를 그대로 쓴다
+  const again = fakeWin({ there: [dir] });
+  assert.equal(pickToolHome({ base: KO, platform: "win32", env: ENV, read: () => dir, sys: again.sys }), dir); assert.equal(again.calls.length, 0);
+});
+test("잠그지 못하거나 남이 만든 폴더면 쓰지 않고, 짧은 이름으로 물러난다", () => {
+  const short = "C:\\Users\\9A3F~1\\CONFIG~1\\DALGRA~1\\arduino";
+  for (const o of [{ icacls: null }, { there: ["C:\\ProgramData\\dalgrak-abcd1234"] }]) {
+    const w = fakeWin({ ...o, short: `${short}\r\n` }); w.dirs.add(short);
+    assert.equal(pickToolHome({ base: KO, platform: "win32", env: ENV, sys: w.sys }), short);
+    assert.equal(w.calls.some((c) => c[0] === "rename"), false);
+  }
+  assert.equal(pickToolHome({ base: KO, platform: "win32", env: ENV, sys: fakeWin({ icacls: null }).sys }), KO);
+});
+test("영문 경로와 다른 운영체제는 원래 자리 그대로다. 긴 경로는 옮긴다", () => {
+  const plain = "C:\\Users\\hong\\.config\\dalgrak-helper\\arduino"; const never = { run: () => { throw new Error("부르면 안 된다"); }, mkdir: () => { throw new Error("만들면 안 된다"); } };
+  assert.equal(pickToolHome({ base: plain, platform: "win32", env: ENV, sys: never }), plain);
+  assert.equal(pickToolHome({ base: "/home/홍길동/.config/dalgrak-helper/arduino", platform: "linux", sys: never }), "/home/홍길동/.config/dalgrak-helper/arduino");
+  assert.match(pickToolHome({ base: `C:\\Users\\${"a".repeat(40)}\\.config\\dalgrak-helper\\arduino`, platform: "win32", env: ENV, sys: fakeWin().sys }), /ProgramData/);
+});
+test("도구가 멈춘 것과 코드 오류를 가른다", async () => {
+  const invalid = "C:\\Users\\홍길동\\x\\pod.ino.cpp:1: fatal error: opening dependency file C:\\Users\\홍길동\\x\\pod.d: Invalid argument";
+  assert.equal(toolTrouble(invalid), true); assert.equal(toolTrouble("pod.ino:4:1: error: 'x' was not declared in this scope"), false);
+  assert.equal(toolTrouble(`pod.ino:4:1: error: 'x' was not declared\n${invalid}`), false, "코드 오류가 있으면 그것부터 고친다");
+  const w = box({ version: "3.3.13", compile: () => ({ code: 1, stdout: "", stderr: invalid }) });
+  const r = await w.bench().handle("bench_compile", w.ask);
+  assert.match(r.text, /코드 문제가 아니에요/); assert.match(r.text, /code_compile/); assert.match(r.text, /Arduino IDE를 깔라고 하지/);
+  assert.match((await compileOne(w.job, w.deps)).log, /^error: 이 컴퓨터의 컴파일 도구.*코드 문제가 아니에요/);
+});
+test("스케치 폴더 이름이 한글이어도 영문 이름으로 컴파일하고, 오류에는 원래 이름을 보여 준다", async () => {
+  const w = box({ version: "3.3.13", compile: (s, args) => ({ code: 1, stdout: "", stderr: `${args.at(-1)}/sketch.ino:4:1: error: 'x' was not declared` }) });
+  mkdirSync(join(w.dir, "firmware", "포드")); writeFileSync(join(w.dir, "firmware", "포드", "포드.ino"), "void setup(){}");
+  const r = await w.bench().handle("bench_compile", { ...w.ask, folder: "firmware/포드" });
+  assert.ok(!/[가-힣]/.test(w.s.last.join(""))); assert.deepEqual(readdirSync(w.s.last.at(-1)), ["sketch.ino"]);
+  assert.match(r.text, /firmware\/포드\/포드\.ino:4:1: error/);
 });

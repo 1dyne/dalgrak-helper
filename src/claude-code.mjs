@@ -3,9 +3,10 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TurnError } from "./agent.mjs";
+import { nowText, TurnError } from "./agent.mjs";
+import { jobHeaders } from "./dalgrak.mjs";
 import { sha256 } from "./approvals.mjs";
-import { BENCH_TITLES, PERMISSION_TOOL } from "./bench.mjs";
+import { BENCH_TITLES, OPEN_TOOL, PERMISSION_TOOL } from "./bench.mjs";
 import { claudeFeatures, codingTools } from "./guard.mjs";
 import { binPath, winArg } from "./launchers.mjs";
 import { read, write } from "./store.mjs";
@@ -114,7 +115,8 @@ const photosNoteOnly = (job, seen = 0) => ((job.images ?? []).length && !seen ? 
 /** 지난 대화를 한 덩어리 글로. 새 대화로 넘길 때 맥락은 달그락 기록에서 준다 */
 export function promptOf(job, seen = 0) {
   const history = (job.history ?? []).map(line).join("\n\n");
-  return `${history ? `# 지금까지의 대화\n${history}\n\n# 사용자의 이번 말\n` : ""}${job.text}${photosNote(job, seen)}`;
+  const now = nowText(job);
+  return `${history ? `# 지금까지의 대화\n${history}\n\n` : ""}${now ? `${now}\n\n` : ""}${history || now ? "# 사용자의 이번 말\n" : ""}${job.text}${photosNote(job, seen)}`;
 }
 
 export function claudeArgs({ model, promptFile, mcpFile, web = { tools: webTools(), allowed: webTools() } }) {
@@ -159,6 +161,12 @@ export function saveSession(job, value) {
   const all = read(SESSIONS_FILE) ?? {};
   if (value) all[sessionKey(job)] = value; else delete all[sessionKey(job)];
   write(SESSIONS_FILE, all);
+}
+
+/** 화면에 남은 답이 세션의 마지막 말과 다를 때(먼저 한 답 + 이어서 한 일) 그 답을 기준으로 적는다. 다음에 '그 사이 오간 말'을 제대로 고르게 */
+export function rememberAnswer(job, text) {
+  const saved = savedSession(job);
+  if (saved) saveSession(job, { ...saved, last: mark(text) });
 }
 
 /** 이어 가는 세션에 넘길 말: (설계가 바뀌었으면 그 알림) + 그 사이 달그락에서 오간 말 + 이번 말 */
@@ -237,17 +245,22 @@ async function runOnce({ args, cwd, stdin, env = process.env, toolTitles, onDelt
   }
 }
 
+const benchServer = (bin, env) => ({ type: "stdio", command: process.execPath, args: [bin ?? binPath(), "bench-mcp"], env });
+/** 물음에 먼저 답하는 턴에서, 파일과 명령을 쓰는 길 */
+export const TALK_RULE = (tool) => `이 컴퓨터의 파일을 읽거나 고치기, 명령 실행, 펌웨어 컴파일, 보드에 올리기, 시리얼 읽기도 할 수 있어요. 그 일이 이번 말에 정말 필요하면, 지금 답할 수 있는 말을 먼저 한 뒤 ${tool}를 불러요. 부르고 나면 폴더가 열린 채로 이어서 해요. 할 수 없다고 말하지 않아요. 물음에 답하는 데 필요하지 않으면 부르지 않아요.`;
+
 /**
  * Claude Code로 한 턴을 한다. 끝난 답의 글을 돌려준다.
  * 글이 나오기 전에 실패하면 error.streamed가 비어 있다.
+ * talk이 있으면 물음에 먼저 답하는 턴이다: 달그락 도구와 웹 검색에 '작업 폴더 열기' 하나만 더 준다.
  * coding(coding.mjs의 openCoding이 준 것)이 있으면 프로젝트 작업 폴더에서 코드 작업을 한다.
  */
-export async function runClaudeTurn({ job, model, instructions, server, getDalgrakToken, toolTitles = new Map(), onDelta, onStatus, spawnImpl = spawn, signal, coding = null }) {
+export async function runClaudeTurn({ job, model, instructions, server, getDalgrakToken, toolTitles = new Map(), onDelta, onStatus, spawnImpl = spawn, signal, coding = null, talk = null }) {
   // 지침과 달그락 연결 정보는 명령줄에 싣지 않는다(길이 제한, 그리고 다른 프로그램이 명령줄을 볼 수 있다).
   // 나만 읽을 수 있는 임시 파일로 건네고, 턴이 끝나면 지운다.
   const dir = mkdtempSync(join(tmpdir(), "dalgrak-claude-"));
   const promptFile = join(dir, "instructions.md"); const mcpFile = join(dir, "mcp.json");
-  const dalgrakServer = { type: "http", url: `${server}/api/mcp`, headers: { Authorization: `Bearer ${await getDalgrakToken()}` } };
+  const dalgrakServer = { type: "http", url: `${server}/api/mcp`, headers: { ...jobHeaders(job), Authorization: `Bearer ${await getDalgrakToken()}` } };
   const common = { toolTitles, onDelta, onStatus, spawnImpl, signal };
   // 이번 말에 붙은 사진. 설치된 Claude Code가 JSON 입력을 알 때만 넘긴다.
   const canAttach = (coding?.claude.features ?? installedFeatures()).streamInput;
@@ -260,15 +273,15 @@ export async function runClaudeTurn({ job, model, instructions, server, getDalgr
   instructions = `${instructions}${web.note}`;
   try {
     if (!coding) {
-      writeFileSync(promptFile, `${instructions}\n\n# 이 대화의 작업 방식\n- 달그락 대장간 도구(mcp__dalgrak__…)와 웹 검색만 쓸 수 있어요. 이 컴퓨터의 파일을 읽거나 고치거나 명령을 실행하지 않아요.\n- 설계 결과는 말로만 하지 말고 반드시 달그락 도구로 기록해요.`, { mode: 0o600 });
-      writeFileSync(mcpFile, JSON.stringify({ mcpServers: { dalgrak: dalgrakServer } }), { mode: 0o600 });
-      return (await runOnce({ ...common, args: withPhotos(claudeArgs({ model, promptFile, mcpFile, web })), cwd: dir, stdin: stdinOf(promptOf(job, images.length), images), timeoutMs: TURN_TIMEOUT_MS })).text;
+      writeFileSync(promptFile, `${instructions}\n\n# 이 대화의 작업 방식\n${talk ? `- 달그락 대장간 도구(mcp__dalgrak__…)와 웹 검색을 바로 쓸 수 있어요.\n- ${TALK_RULE("mcp__bench__open_workspace")}` : "- 달그락 대장간 도구(mcp__dalgrak__…)와 웹 검색만 쓸 수 있어요. 이 컴퓨터의 파일을 읽거나 고치거나 명령을 실행하지 않아요."}\n- 설계 결과는 말로만 하지 말고 반드시 달그락 도구로 기록해요.`, { mode: 0o600 });
+      writeFileSync(mcpFile, JSON.stringify({ mcpServers: { dalgrak: dalgrakServer, ...(talk ? { bench: benchServer(talk.benchBin, { DALGRAK_BENCH_MAILBOX: talk.mailbox, DALGRAK_BENCH_MODE: "open" }) } : {}) } }), { mode: 0o600 });
+      return (await runOnce({ ...common, args: withPhotos(claudeArgs({ model, promptFile, mcpFile, web: talk ? { ...web, allowed: `mcp__bench__${OPEN_TOOL.name},${web.allowed}` } : web })), cwd: dir, stdin: stdinOf(promptOf(job, images.length), images), timeoutMs: TURN_TIMEOUT_MS })).text;
     }
     const settingsFile = join(dir, "settings.json");
     writeFileSync(promptFile, `${instructions}\n\n${coding.rules}\n- 설계 결과는 말로만 하지 말고 반드시 달그락 도구(mcp__dalgrak__…)로 기록해요.`, { mode: 0o600 });
     writeFileSync(settingsFile, JSON.stringify(coding.claude.settings), { mode: 0o600 });
     // bench: 연결 앱 본체에 일을 넘기는 작은 도구 서버(이 앱 자신을 node로 실행). 우체통 폴더만 알려 준다.
-    writeFileSync(mcpFile, JSON.stringify({ mcpServers: { dalgrak: dalgrakServer, bench: { type: "stdio", command: process.execPath, args: [coding.benchBin ?? binPath(), "bench-mcp"], env: { DALGRAK_BENCH_MAILBOX: coding.mailbox } } } }), { mode: 0o600 });
+    writeFileSync(mcpFile, JSON.stringify({ mcpServers: { dalgrak: dalgrakServer, bench: benchServer(coding.benchBin, { DALGRAK_BENCH_MAILBOX: coding.mailbox }) } }), { mode: 0o600 });
     const saved = savedSession(job);
     const attempt = async (resume) => {
       const sessionId = resume ? saved.id : randomUUID();
