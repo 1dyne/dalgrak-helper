@@ -5,6 +5,7 @@ import { codexCodingArgs } from "./codex.mjs";
 import { compileDeps } from "./compile-runner.mjs";
 import * as dalgrak from "./dalgrak.mjs";
 import { claudeCodingSettings, sandboxAvailable } from "./guard.mjs";
+import { relative, sep } from "node:path";
 import { createMailbox, removeMailbox, serveMailbox } from "./mailbox.mjs";
 import { activityData, activityText, changedFiles, newActivity, projectDir, removedFiles, snapshot, syncDesign, workRoot, workspaceRules } from "./workspace.mjs";
 
@@ -34,6 +35,13 @@ export function flashTakesMethod(tools) {
 
 const clip = (text, n) => { const s = String(text ?? "").replace(/\s+/g, " ").trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 
+// 지금 열려 있는 코드 작업들(작업 폴더 → 세션들). 담당 달그락들은 같은 폴더에서 함께 일한다.
+const openNow = new Map();
+const ROOM_WORK = { hw: "HW 달그락", hwlead: "HW 달그락", sw: "SW 달그락", me: "ME 달그락", id: "ID 달그락" };
+const mateRule = (mates) => `- 이 작업 폴더에서는 다른 달그락도 함께 일할 수 있어요${mates.length ? `. 지금 일하는 달그락: ${mates.map((m) => `${ROOM_WORK[m.job.channel] ?? "대장 달그락"}${m.job.card?.title ? ` 「${m.job.card.title}」` : ""}`).join(", ")}` : ""}. 맡은 일의 파일만 고치고, 내가 하지 않은 변경은 그 달그락의 일이니 되돌리거나 지우지 않아요. 다른 달그락의 파일이 바뀌어야 하면 고치지 말고 post_notice로 알려요.`;
+/** AI가 편집 도구로 고친 파일들(작업 폴더에서 본 경로) */
+const editedBy = (session) => new Set([...session.activity.edits].map((path) => relative(session.dir, path).split(sep).join("/")));
+
 /**
  * @returns {Promise<{ off: string } | object>} 코딩 권한이 없으면 { off: AI에게 전할 말 }
  */
@@ -54,10 +62,12 @@ export async function openCoding({ job, engine, onStatus = () => {}, onApproval 
   const server = serveMailbox(mailbox, (op, args) => bench.handle(op, args));
   const canAsk = (deps.canAsk ?? canAskPerson)();
   const sandbox = (deps.sandboxAvailable ?? sandboxAvailable)();
+  const beside = openNow.get(dir) ?? new Set(); openNow.set(dir, beside);
   const session = {
+    job, mates: new Set(beside),
     dir, sync, boards: sync.boards, activity, mailbox, uploaded: [],
     note: sync.note,
-    rules: workspaceRules({ dir, boards: sync.boards, sync, engine }),
+    rules: `${workspaceRules({ dir, boards: sync.boards, sync, engine })}\n${mateRule([...beside])}`,
     before: snapshot(dir),
     claude: { settings: claudeCodingSettings({ sandbox }), canAsk, sandbox, features: engine === "claude" ? (deps.features ?? installedFeatures()) : {} },
     codexArgs: engine === "codex" ? codexCodingArgs({ server: deps.server ?? dalgrak.server(), mailbox, canAsk, headers: dalgrak.jobHeaders(job), ...(deps.benchBin ? { bin: deps.benchBin } : {}) }) : [],
@@ -68,7 +78,9 @@ export async function openCoding({ job, engine, onStatus = () => {}, onApproval 
     /** 턴이 끝까지 됐을 때: 한 일을 모아 답에 붙인다 */
     async finish(text) {
       const after = snapshot(dir);
-      const data = activityData({ activity, changed: changedFiles(session.before, after), removed: removedFiles(session.before, after), dir });
+      // 함께 일한 달그락이 고친 파일은 내가 한 일로 적지 않는다
+      const mine = editedBy(session), theirs = new Set([...session.mates].flatMap((mate) => [...editedBy(mate)]));
+      const data = activityData({ activity, changed: changedFiles(session.before, after).filter((path) => mine.has(path) || !theirs.has(path)), removed: removedFiles(session.before, after), dir });
       // 코딩 중 한 일은 달그락에 남긴다. AI가 log_dev_progress를 부르지 않았으면 연결 앱이 사실만 적어 남긴다.
       if (job.projectId && (data.files.length || data.ops.length) && !activity.dalgrakTools.includes("log_dev_progress")) {
         const done = [...data.ops.map((o) => `${o.ok ? "됨" : "안 됨"}: ${o.summary}`), ...(data.files.length ? [`바뀐 파일 ${data.files.length}개: ${data.files.slice(0, 8).join(", ")}`] : [])].map((d) => clip(d, 200)).slice(0, 10);
@@ -81,8 +93,10 @@ export async function openCoding({ job, engine, onStatus = () => {}, onApproval 
       const report = asEvent ? (session.uploaded.length ? `달그락 대장간에도 올린 파일: ${session.uploaded.slice(0, 10).join(", ")}` : "") : activityText(data, { uploaded: session.uploaded });
       return { text: [text, sync.problem, report].filter(Boolean).join("\n\n"), data };
     },
-    close() { server.stop(); removeMailbox(mailbox); }
+    close() { beside.delete(session); if (!beside.size && openNow.get(dir) === beside) openNow.delete(dir); server.stop(); removeMailbox(mailbox); }
   };
+  for (const mate of beside) mate.mates.add(session);
+  beside.add(session);
   if (engine === "codex") session.codexEnv = { DALGRAK_TOKEN: await (deps.getDalgrakToken ?? dalgrak.accessToken)() };
   return session;
 }

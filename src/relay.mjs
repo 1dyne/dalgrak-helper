@@ -45,16 +45,24 @@ const whoOf = (job) => ({ name: ROOM[job.channel] ?? "다른 달그락", card: j
 const busyNote = (who) => `지금 이 프로젝트의 작업 폴더는 ${who?.name ?? "다른 달그락"}이 쓰고 있어요${who?.card ? ` (「${who.card}」)` : ""}. 두 곳에서 함께 고치면 서로의 코드를 덮어쓰므로, 이번 턴에는 파일과 명령을 쓰지 않아요. 사용자의 말에는 바로 답하고, 코드에서 할 일이 있으면 카드로 적어 그 방에 맡긴 뒤(set_work_board, update_work_card) 누가 이어서 하는지 사용자에게 사실대로 말해 주세요.`;
 const OPEN_FAILED = "이번에는 이 컴퓨터의 작업 폴더를 열지 못해 파일을 만들거나 명령을 실행하지 않아요. 코드가 필요하면 그 사실을 사용자에게 알려 주세요.";
 
+// 작업 폴더의 자리. 담당 달그락들은 저마다 제 자리만 잡아 함께 일한다: HW가 펌웨어를 쓰는 동안 SW는 앱을 만든다.
+// 대장은 어느 파일이든 만질 수 있으므로 모든 자리를 잡는다. 같은 종류의 일이 두 방에 겹치는 것은 서버가 맡길 때 막는다.
+const ROOMS = ["hw", "sw", "me", "id"];
+const seatsOf = (job) => { const room = job.channel === "hwlead" ? "hw" : job.channel; return (ROOMS.includes(room) ? [room] : [...ROOMS, "main"]).map((seat) => `folder:${job.projectId}:${seat}`); };
+
 /**
- * 작업 폴더를 연다. 같은 폴더는 한 번에 한 턴만 쓴다(locks.mjs).
+ * 작업 폴더를 연다(자리는 seatsOf).
  * 사람의 말이면 기다리지 않고 바로 알리고, 뒤에서 하는 일이면 차례를 기다린다.
  */
 async function openFolder({ open, args, job, log, onStatus, signal }) {
-  const name = `folder:${job.projectId}`; const who = whoOf(job);
-  let release = tryAcquire(name, who);
-  if (!release && !job.background) return { off: busyNote(holder(name)), busy: true };
-  release ??= await acquire(name, { who, signal, onWait: (now) => onStatus(`${now?.name ?? "다른 달그락"}이 작업 폴더를 쓰고 있어 끝나기를 기다려요`) });
+  const who = whoOf(job); const taken = [];
+  const release = () => { for (const free of taken.splice(0)) free(); };
   try {
+    for (const name of seatsOf(job)) {
+      const free = tryAcquire(name, who);
+      if (!free && !job.background) { const now = holder(name); release(); return { off: busyNote(now), busy: true }; }
+      taken.push(free ?? await acquire(name, { who, signal, onWait: (now) => onStatus(`${now?.name ?? "다른 달그락"}이 작업 폴더를 쓰고 있어 끝나기를 기다려요`) }));
+    }
     const opened = await open(args);
     if (opened.off) { release(); return opened; }
     const close = opened.close;

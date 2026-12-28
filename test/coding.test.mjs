@@ -207,6 +207,19 @@ test("answer(): 코드 작업 턴의 한 일을 답 끝에 붙이고 onActivity�
   assert.match(again.note, /GPIO14/); again.close();
 });
 
+test("HW와 SW가 같은 폴더에서 함께 일해도 서로 고친 파일을 제 일로 적지 않고, 누가 무엇을 하는지 안다", async () => {
+  const w = world();
+  const as = (channel, title) => openCoding({ job: { ...w.job, channel, background: true, card: { id: channel, title } }, engine: "claude", deps: w.deps });
+  const hw = await as("hw", "포드 펌웨어"), sw = await as("sw", "웹 앱");
+  assert.match(sw.rules, /지금 일하는 달그락: HW 달그락 「포드 펌웨어」/); assert.match(hw.rules, /다른 달그락도 함께 일할 수 있어요\./);
+  const put = (coding, name) => { const path = join(w.dir, name); writeFileSync(path, name); coding?.activity.edits.add(path); };
+  put(hw, "pod.ino"); put(sw, "app.html"); put(null, "by-command.txt");
+  const one = await sw.finish("앱 끝"); sw.close(); // 먼저 끝나고 닫혀도 나중에 끝나는 쪽이 안다
+  const two = await hw.finish("펌웨어 끝"); hw.close();
+  assert.deepEqual(one.data.files, ["app.html", "by-command.txt"]); assert.ok(two.data.files.includes("pod.ino")); assert.equal(two.data.files.includes("app.html"), false, "SW가 고친 것은 HW의 일이 아니다");
+  const later = await as("hw", "다음"); assert.deepEqual(later.mates.size, 0); later.close();
+});
+
 test("Codex 코드 작업: 같은 작업 폴더·같은 설계·같은 규칙, 샌드박스 설정과 달그락·bench 도구를 붙인다", async () => {
   const args = codexCodingArgs({ server: "https://dalgrak.test", mailbox: "/tmp/m \"x\"", node: "/usr/bin/node", bin: "/app/bin/dalgrak-helper.mjs" });
   const conf = args.filter((_, i) => i % 2 === 1);

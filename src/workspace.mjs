@@ -306,7 +306,7 @@ export async function syncDesign({ job, dir, callData, fetchFiles = async () => 
   const sections = Object.fromEntries(Object.entries(SECTIONS).map(([key, s]) => [key, key === "spec" && files === null ? previous?.sections?.spec ?? sha256(stable([])) : sha256(stable(s.pick(design, files)))]));
   const next = { projectId: job.projectId, syncedAt: now().toISOString(), sections, nets: design.nets, parts: design.components.map((c) => `${c.ref} ${c.valueOrModel}`), files: fileHashes };
   // 바뀐 곳 알림은 턴이 끝까지 됐을 때만 "전했다"고 적는다. 턴이 실패하면 다음 턴에 다시 알린다.
-  return { ok: true, design, boards, changes, note: changeNote(changes), first: !previous, written, skipped, problem: "", commit: () => writeAtomic(statePath, `${JSON.stringify(next, null, 2)}\n`) };
+  return { ok: true, design, boards, changes, note: changeNote(changes), first: !previous, written, skipped, problem: "", commit: () => { if (String(readJson(statePath)?.syncedAt ?? "") > next.syncedAt) return; /* 함께 일한 달그락이 더 새 설계를 받아 적었다 */ writeAtomic(statePath, `${JSON.stringify(next, null, 2)}\n`); } };
 }
 
 // ── 턴에서 한 일의 기록 ─────────────────────────────────────────────────────

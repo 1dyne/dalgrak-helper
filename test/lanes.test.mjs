@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// 여러 일을 함께 하기: 사람의 말은 뒤에서 하는 일을 기다리지 않고, 같은 폴더·같은 보드는 한 번에 한 일만 만진다.
+// 여러 일을 함께 하기: 사람의 말은 뒤에서 하는 일을 기다리지 않고, 담당 달그락들은 같은 폴더에서 함께 일한다. 같은 보드는 한 번에 한 일만 만진다.
 process.env.DALGRAK_HELPER_HOME = mkdtempSync(join(tmpdir(), "dalgrak-lanes-home-"));
 delete process.env.DALGRAK_CODING; delete process.env.DALGRAK_ENGINE;
 const log = join(mkdtempSync(join(tmpdir(), "fake-claude-lanes-")), "log.json");
@@ -120,22 +120,25 @@ function folders() {
   return s;
 }
 
-test("같은 폴더: 뒤의 두 일은 차례로, 사람의 말은 기다리지 않고 누가 쓰는지 알고 답한다", async () => {
+test("HW가 펌웨어를 쓰는 동안 SW는 같은 폴더에서 앱을 만든다. 대장은 기다리지 않고 누가 쓰는지 알고 답한다", async () => {
   const f = folders(); let endFw; const got = []; const statuses = [];
   const run = (j, claudeTurn) => answer({ job: j, context, version: "0", onDelta() {}, onStatus: (t) => statuses.push(t), open: f.open, claudeTurn });
   const fw = run(back("fw", "hw"), () => new Promise((resolve) => { endFw = () => resolve("펌웨어 끝"); }));
   await until(() => endFw);
-  const app = run(back("app", "sw"), async () => "앱 끝"); let appDone = false; void app.then(() => { appDone = true; });
+  assert.equal(await run(back("app", "sw"), async (o) => { assert.ok(o.coding, "SW도 폴더를 쓴다"); return "앱 끝"; }), "앱 끝", "HW가 끝나기 전에 끝난다");
+  assert.deepEqual([f.opened, f.most, f.now], [2, 2, 1]); assert.deepEqual(statuses, []);
   // 서버가 '지금 상황'을 주지 않은 말(설계 전 등)도 막히지 않는다
   const text = await run(job("q", "main"), async (o) => { got.push(o); return "바로 답"; });
   assert.equal(text, "바로 답"); assert.equal(got[0].coding, null);
   assert.match(got[0].instructions, /HW 달그락이 쓰고 있어요 \(「카드 fw」\)/); assert.match(got[0].instructions, /update_work_card/);
-  assert.equal(appDone, false); assert.ok(statuses.some((t) => t.includes("끝나기를 기다려요")));
-  endFw(); assert.equal(await fw, "펌웨어 끝"); assert.equal(await app, "앱 끝");
-  assert.deepEqual([f.opened, f.most, f.now], [2, 1, 0]);
+  assert.deepEqual([holder("folder:p:sw"), holder("folder:p:main")], [null, null], "대장이 잡다 만 자리는 남지 않는다");
+  // 대장에게 맡긴 일은 모든 자리가 빌 때까지 기다린다
+  let chiefDone = false; const chief = run(back("chief", "main"), async () => "정리 끝"); void chief.then(() => { chiefDone = true; });
+  await until(() => statuses.some((t) => t.includes("끝나기를 기다려요"))); assert.equal(chiefDone, false);
+  endFw(); assert.equal(await fw, "펌웨어 끝"); assert.equal(await chief, "정리 끝"); assert.equal(f.now, 0);
   // 여는 데 실패하거나 턴이 실패해도 폴더는 다시 열린다
   await assert.rejects(run(back("bad", "hw"), async () => { throw new Error("고장"); }));
-  assert.equal(holder("folder:p"), null);
+  for (const seat of ["hw", "sw", "me", "id", "main"]) assert.equal(holder(`folder:p:${seat}`), null);
 });
 
 const claudeReal = (o) => runClaudeTurn({ ...o, server: "https://dalgrak.test", getDalgrakToken: async () => "tok" });
@@ -143,7 +146,7 @@ const seen = (file = log) => JSON.parse(readFileSync(file, "utf8"));
 const NOW = "사람이 지금 하는 단계: 3/12 「모터 선 잇기」\n이 단계의 선:\n- 보드 D25 ↔ 모터 IN1 (노랑, 신호)";
 
 test("물음에는 먼저 답한다: 설계를 내려놓지도, 폴더를 열지도, get_project를 시키지도 않는다", async () => {
-  const f = folders(); const hold = tryAcquire("folder:p", { name: "HW 달그락", card: "펌웨어" });
+  const f = folders(); const hold = tryAcquire("folder:p:hw", { name: "HW 달그락", card: "펌웨어" });
   const text = await answer({ job: job("선은 몇 cm로 잘라요?", "main", { now: NOW, delegate: true }), context, version: "0", onDelta() {}, onStatus() {}, open: f.open, claudeTurn: claudeReal });
   hold();
   assert.equal(text, "설계도를 \n\n저장했어요."); assert.equal(f.opened, 0);
@@ -194,11 +197,11 @@ test("파일이 필요하면 답한 뒤 폴더를 열어 이어서 한다. 도�
   assert.match(s.stdin, /이미 답했어요[\s\S]*네가 방금 한 답[\s\S]*설계도를/);
   assert.equal(text, "설계도를 \n\n저장했어요.\n\n설계도를 \n\n저장했어요."); assert.equal(deltas.join(""), text);
   assert.ok(existsSync(join(dir, "made-by-claude.txt"))); assert.ok(savedSession(j).id);
-  assert.equal(holder("folder:open-p"), null);
+  assert.equal(holder("folder:open-p:main"), null);
 });
 
 test("답하는 중에 폴더를 열려 해도 다른 달그락이 쓰고 있으면, 기다리지 않고 맡길 길을 알린다", async () => {
-  const hold = tryAcquire("folder:p", { name: "HW 달그락", card: "펌웨어 쓰기" }); const f = folders();
+  const hold = tryAcquire("folder:p:hw", { name: "HW 달그락", card: "펌웨어 쓰기" }); const f = folders();
   process.env.FAKE_CLAUDE_OPEN = "코드 고치기";
   try { await answer({ job: job("x", "main", { now: NOW }), context, version: "0", onDelta() {}, onStatus() {}, open: f.open, claudeTurn: claudeReal }); } finally { delete process.env.FAKE_CLAUDE_OPEN; hold(); }
   const result = seen().calls[0].result; assert.equal(result.isError, true); assert.match(result.content[0].text, /HW 달그락이 쓰고 있어요 \(「펌웨어 쓰기」\)[\s\S]*맡긴 뒤/); assert.equal(f.opened, 0);
