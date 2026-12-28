@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 
 // 터미널 없이 켜기: 화면의 "켜기"(dalgrak://), 두 번 켜도 하나만, 화면에서 누른 부탁, 새 버전으로 바꾸기와 되돌리기.
@@ -271,6 +271,39 @@ test("npx로 한 번 켜면 설치 폴더로 옮겨 뒤에서 켜지고, 다음�
     assert.match(readFileSync(join(pc.home, ".config", "autostart", "dalgrak-helper.desktop"), "utf8"), /\.dalgrak-helper\/app\/bin/);
     const again = await pc.run([], {}, join(npx, "bin", "dalgrak-helper.mjs")); assert.equal(again.code, 0, again.out);
   } finally { await pc.close(); }
+});
+
+// 설치한 윈도우에서 로그인한 뒤의 길. 0.8.1에서 여기서만 죽었는데 검사가 로그인 앞에서 멈춰 못 봤다. 윈도우가 아니면 윈도우인 척한다
+const installedWindows = async ({ spoil = false } = {}) => {
+  const base = mkdtempSync(join(tmpdir(), "dalgrak-win-")); const root = join(base, "root"); const config = join(base, "config"); const win = process.platform === "win32";
+  for (const part of ["bin", "src", "assets", "package.json"]) cpSync(join(REPO, part), join(root, "app", part), { recursive: true });
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(root, "install.json"), JSON.stringify({ repo: "1dyne/dalgrak-helper", ref: "main" }));
+  writeFileSync(join(root, "start.ps1"), ""); writeFileSync(join(config, "dalgrak-launch.bat"), ""); // 이미 등록·바로가기가 있는 것으로: 이 컴퓨터를 건드리지 않는다
+  const claude = join(base, win ? "claude.cmd" : "claude"); writeFileSync(claude, win ? "@echo 2.1.0 (Claude Code)\r\n" : "#!/bin/sh\necho '2.1.0 (Claude Code)'\n", { mode: 0o755 });
+  const fake = join(base, "win.mjs"); writeFileSync(fake, 'Object.defineProperty(process, "platform", { value: "win32" });');
+  let greeted; const hello = new Promise((resolve) => { greeted = resolve; });
+  const server = createServer(async (request, response) => {
+    let text = ""; for await (const chunk of request) text += chunk; const body = JSON.parse(text || "{}");
+    if (request.url === "/api/helper/poll") greeted(body);
+    const mcp = request.url === "/api/mcp"; if (!mcp) await new Promise((r) => setTimeout(r, 200));
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(mcp ? { jsonrpc: "2.0", id: body.id, ...(spoil ? { result: null } : { result: body.method === "tools/list" ? { tools: [] } : { instructions: "" } }) } : { job: null, features: [] }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve)); const url = `http://127.0.0.1:${server.address().port}`;
+  writeFileSync(join(config, "dalgrak.json"), JSON.stringify({ server: url, client_id: "c", token_endpoint: `${url}/token`, access_token: "t", refresh_token: "r", expires_in: 86400, saved_at: new Date().toISOString() }));
+  const child = spawn(process.execPath, [...(win ? [] : ["--import", pathToFileURL(fake).href]), join(root, "app", "bin", "dalgrak-helper.mjs"), "start", "--child"], { cwd: base, stdio: "ignore", env: { ...process.env, ...(win ? {} : { comspec: claude }), DALGRAK_HELPER_HOME: config, DALGRAK_SERVER: url, DALGRAK_KEYCHAIN: "off", DALGRAK_CLAUDE_BIN: claude, DALGRAK_BACKGROUND: "1", DALGRAK_DIALOG: "off", DALGRAK_UPDATE: "off" } });
+  const exit = new Promise((resolve) => child.on("exit", (code) => resolve({ code })));
+  const log = () => { try { return readFileSync(join(config, "helper.log"), "utf8"); } catch { return ""; } };
+  const ended = await Promise.race([hello.then((body) => ({ body })), exit]);
+  child.kill("SIGKILL"); await exit; server.closeAllConnections(); server.close();
+  return { ...ended, log: log() };
+};
+test("설치한 윈도우: 로그인한 뒤 달그락에 인사까지 간다", { timeout: 90_000 }, async () => {
+  const r = await installedWindows(); assert.ok(r.body?.version, `인사 전에 멈췄다(코드 ${r.code}): ${r.log}`);
+});
+test("뒤에서 돌다 오류로 멈추면 까닭을 기록에 남긴다", { timeout: 90_000 }, async () => {
+  const r = await installedWindows({ spoil: true }); assert.equal(r.code, 1); assert.match(r.log, /오류: .+/);
 });
 
 test("거의 함께 켠 둘 가운데 하나만 남는다", real, async () => {

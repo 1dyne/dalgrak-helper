@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import * as dalgrak from "../src/dalgrak.mjs";
 import * as openai from "../src/openai-auth.mjs";
@@ -469,4 +470,5 @@ async function loginAgain() {
   }
 }
 
-main().catch((error) => { console.error(error?.message ?? "알 수 없는 오류가 났어요."); process.exitCode = 1; });
+// 뒤에서 돌 때는 창이 없어 console.error가 사라진다: 왜 멈췄는지 기록(helper.log)에 남겨야 바로가기를 눌렀을 때 보인다
+main().catch((error) => { const why = error?.message ?? "알 수 없는 오류가 났어요."; if (background) appendLog(`[${new Date().toLocaleTimeString()}] 오류: ${String(why).slice(0, 300)}`); else console.error(why); process.exitCode = 1; });
