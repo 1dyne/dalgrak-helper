@@ -5,10 +5,10 @@
 name: install
 on:
   pull_request:
-    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/**", "test/**", "package.json"]
+    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/**", "assets/**", "test/**", "package.json"]
   push:
     branches: [main]
-    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/**", "package.json"]
+    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/**", "assets/**", "package.json"]
 permissions:
   contents: read
 jobs:
@@ -72,7 +72,12 @@ jobs:
           & "$root\node\node.exe" -v
           & "$root\node\node.exe" "$root\app\bin\dalgrak-helper.mjs" help
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          if (-not (Get-ChildItem (Join-Path $env:USERPROFILE "Desktop") -Filter *.bat)) { Write-Host "no shortcut on Desktop"; exit 1 }
+          $link = Get-ChildItem (Join-Path $env:USERPROFILE "Desktop") -Filter *.lnk | Where-Object { $_.Name -like "달그락*" }
+          if (-not $link) { Write-Host "no shortcut on Desktop"; exit 1 }
+          Copy-Item -LiteralPath $link.FullName "$env:TEMP\check.lnk"
+          $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:TEMP\check.lnk")
+          Write-Host $s.TargetPath $s.IconLocation
+          if (-not (Test-Path $s.TargetPath) -or -not (Test-Path ($s.IconLocation -replace ",0$", ""))) { Write-Host "bad shortcut"; exit 1 }
       - name: dalgrak:// 등록, 함께 켜기는 저절로 켜지지 않는다
         shell: powershell
         run: |

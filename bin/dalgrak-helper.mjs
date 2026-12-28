@@ -6,7 +6,7 @@ import * as openai from "../src/openai-auth.mjs";
 import { USAGE_URL } from "../src/agent.mjs";
 import { ENGINES, engine, loadModels, serve, setEngine, setModel } from "../src/relay.mjs";
 import { claudeAvailable, claudeLoggedIn, claudeLogin, forgetClaude } from "../src/claude-code.mjs";
-import { APP_NAME, autostartCommands, autostartFile, binPath, calmConsole, registerUrl, removeFile, shortcutFile, uninstallFile, unregisterUrl, urlScheme, windowsDesktop, writeFile } from "../src/launchers.mjs";
+import { APP_NAME, autostartCommands, autostartFile, binPath, calmConsole, makeShortcut, registerUrl, removeFile, shortcutFile, shortcutLink, uninstallFile, unregisterUrl, urlScheme, windowsDesktop, writeFile } from "../src/launchers.mjs";
 import { appendLog, claimRun, clearRun, logPath, logTail, readStatus, running, sleepy, writeRun, writeStatus } from "../src/health.mjs";
 import { confirmUpdate, installInfo, makeUpdater, rollbackUpdate, setUpdate, tryingUpdate, updateSetting, writeInstallInfo } from "../src/update.mjs";
 import { dialogOn } from "../src/dialog.mjs";
@@ -81,6 +81,15 @@ async function ensureLogins({ wantChatgpt = false } = {}) {
   }
 }
 
+/** 스스로 새 버전으로 바뀐 윈도우: 바탕화면의 예전 .bat을 달그락 그림이 있는 바로가기로 한 번만 바꾼다. 사람이 지운 바로가기는 다시 만들지 않는다 */
+function iconOnce() {
+  if (process.platform !== "win32" || !installInfo() || existsSync(join(configDir(), "dalgrak-launch.bat"))) return;
+  try {
+    const desktopDir = windowsDesktop(), old = shortcutFile({ desktopDir });
+    if (existsSync(old.path)) makeShortcut({ configDir: configDir(), desktopDir }); else writeFile(shortcutLink({ configDir: configDir(), desktopDir }).bat);
+  } catch { /* 예전 바로가기로도 켜진다 */ }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const noCompile = argv.includes("--no-compile") || process.env.DALGRAK_COMPILE === "off";
@@ -118,7 +127,7 @@ async function main() {
     return;
   }
   if (command === "install-shortcut") {
-    const path = writeFile(shortcutFile({ desktopDir: process.platform === "win32" ? windowsDesktop() : null }));
+    const path = makeShortcut({ configDir: configDir(), desktopDir: process.platform === "win32" ? windowsDesktop() : null });
     const info = installInfo();
     if (info) { try { writeFile(uninstallFile({ root: info.root })); } catch { /* 없어도 된다 */ } }
     say(`바탕화면에 바로가기를 만들었어요: ${path}\n두 번 누르면 ${APP_NAME}이 뒤에서 켜져요.`);
@@ -155,7 +164,7 @@ async function main() {
     for (const [cmd, ...args] of autostartCommands({ path: auto.path }).off) spawnSync(cmd, args, { stdio: "ignore" });
     removeFile(auto);
     unregisterUrl();
-    removeFile(shortcutFile({ desktopDir: process.platform === "win32" ? windowsDesktop() : null }));
+    { const desktopDir = process.platform === "win32" ? windowsDesktop() : null; removeFile(shortcutFile({ desktopDir })); if (process.platform === "win32") removeFile(shortcutLink({ configDir: configDir(), desktopDir })); }
     try { await openai.logout(); } catch { /* 지우기는 계속한다 */ }
     const config = configDir();
     const info = installInfo();
@@ -261,6 +270,7 @@ async function main() {
   if (!background) log("이 창을 켜 둔 동안 달그락 대장간(어느 기기에서든)에서 대화할 수 있어요.");
   // 화면의 "켜기" 등록이 지워졌으면(또는 옛 설치라 없으면) 조용히 다시 해 둔다
   if (installInfo() && !existsSync(urlScheme().check)) registerUrl();
+  iconOnce();
   const updater = makeUpdater({ current: version, log });
   const onWish = makeWishes({
     log, loginChatgpt: () => openai.login({ print: log }),

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { autostartCommands, autostartFile, hiddenStartScript, removeFile, shortcutFile, uninstallFile, writeFile } from "../src/launchers.mjs";
+import { autostartCommands, autostartFile, hiddenStartScript, iconPath, makeShortcut, shortcutLink, removeFile, shortcutFile, uninstallFile, writeFile } from "../src/launchers.mjs";
 
 const mac = { platform: "darwin", home: "/Users/da", node: "/usr/local/bin/node", bin: "/Users/da/app/bin/dalgrak-helper.mjs", env: {} };
 const win = { platform: "win32", home: "C:\\Users\\da", node: "C:\\Program Files\\nodejs\\node.exe", bin: "C:\\app\\bin\\dalgrak-helper.mjs", env: { USERPROFILE: "C:\\Users\\da", APPDATA: "C:\\Users\\da\\AppData\\Roaming" } };
@@ -27,6 +27,16 @@ test("바탕화면 바로가기: 맥은 .command, 윈도우는 .bat, 리눅스�
   assert.equal(l.path, "/home/da/Desktop/dalgrak-helper.desktop");
   assert.match(l.content, /Terminal=true/);
   assert.match(l.content, /Exec="\/usr\/bin\/node" "\/opt\/app\/bin\/dalgrak-helper\.mjs" launch\n/);
+});
+
+test("바로가기에 달그락 그림이 있다: 윈도우는 .lnk가 .bat을 부르고, 안 되면 예전 .bat으로 남는다", { skip: process.platform === "win32" }, () => {
+  const link = shortcutLink({ ...win, configDir: "C:\\Users\\da\\.config\\dalgrak-helper" });
+  assert.equal(link.path, "C:\\Users\\da\\Desktop\\달그락 연결 앱.lnk"); assert.equal(link.old, "C:\\Users\\da\\Desktop\\달그락 연결 앱.bat");
+  assert.match(link.script, /IconLocation = 'C:\\app\\assets\\dalgrak\.ico,0'/); assert.match(link.script, /TargetPath = 'C:\\Users\\da\\\.config\\dalgrak-helper\\dalgrak-launch\.bat'/); assert.equal(link.bat.content, shortcutFile(win).content);
+  assert.match(shortcutFile(linux).content, /Icon=\/opt\/app\/assets\/dalgrak\.png\n/);
+  for (const platform of ["win32", "darwin", "linux"]) assert.ok(statSync(iconPath({ platform: "linux" }).replace(/png$/, platform === "win32" ? "ico" : platform === "darwin" ? "icns" : "png")).size > 1000);
+  const home = mkdtempSync(join(tmpdir(), "dalgrak-icon-")), ran = []; const path = makeShortcut({ ...mac, home, run: (...a) => { ran.push(a); throw new Error("막힘"); } });
+  assert.equal(ran[0][0], "osascript"); assert.equal(ran[0][1].at(-1), path); assert.match(ran[0][1].at(-2), /assets\/dalgrak\.icns$/); assert.ok(statSync(path).size);
 });
 
 test("로그인할 때 함께 켜기: 맥 LaunchAgent, 윈도우 시작프로그램, 리눅스 autostart", () => {

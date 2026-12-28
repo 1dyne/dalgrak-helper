@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
 
 export const APP_NAME = "달그락 연결 앱";
 const LABEL = "app.dalgrak.helper";
+/** 달그락 그림. 윈도우 .ico, 맥 .icns, 리눅스 .png */
+export const iconPath = ({ platform = process.platform, bin = binPath() } = {}) => here(platform)(dirnameOf(platform)(dirnameOf(platform)(bin)), "assets", `dalgrak.${platform === "win32" ? "ico" : platform === "darwin" ? "icns" : "png"}`);
+const dirnameOf = (platform) => (platform === "win32" ? win32.dirname : posix.dirname);
 export const binPath = () => fileURLToPath(new URL("../bin/dalgrak-helper.mjs", import.meta.url));
 
 // ── 윈도우에서 .cmd로 깔린 프로그램(claude, codex) 실행 ─────────────────────
@@ -91,9 +94,40 @@ Type=Application
 Name=${APP_NAME}
 Comment=내 AI로 달그락 대장간 대화를 이어줘요
 Exec=${q(node)} ${q(bin)} launch
+Icon=${iconPath({ platform, bin })}
 Terminal=true
 ` };
 }
+
+/**
+ * 윈도우의 바탕화면 바로가기(.lnk). .bat은 아이콘을 가질 수 없어서, 그림이 있는 바로가기가 설정 폴더의 .bat을 부르게 한다.
+ * WScript.Shell은 영어 윈도우에서 한글 파일 이름을 못 쓰므로, 영어 이름으로 만든 뒤 옮긴다.
+ * @returns {{ path: string, old: string, bat: {path:string,content:string,mode:number}, script: string }} old: 예전에 바탕화면에 두던 .bat
+ */
+export function shortcutLink({ configDir, ...options }) {
+  const file = shortcutFile({ ...options, platform: "win32" }), bat = win32.join(configDir, "dalgrak-launch.bat"), made = win32.join(configDir, "dalgrak-new.lnk"), path = file.path.replace(/\.bat$/, ".lnk");
+  return { path, old: file.path, bat: { ...file, path: bat }, script: `$ErrorActionPreference = 'Stop'
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${psq(made)})
+$s.TargetPath = ${psq(bat)}; $s.WorkingDirectory = ${psq(configDir)}; $s.IconLocation = ${psq(`${iconPath({ platform: "win32", bin: options.bin ?? binPath() })},0`)}
+$s.Save()
+Move-Item -LiteralPath ${psq(made)} -Destination ${psq(path)} -Force` };
+}
+
+/** 바탕화면 바로가기를 달그락 그림으로 만든다. 그림을 못 넣어도 바로가기는 남는다. 만든 곳을 돌려준다 */
+export function makeShortcut({ platform = process.platform, configDir, desktopDir = null, run = spawnSync, ...options } = {}) {
+  if (platform === "win32") {
+    const link = shortcutLink({ ...options, configDir, desktopDir });
+    try {
+      writeFile(link.bat);
+      if (run("powershell", encoded(link.script), { stdio: "ignore", timeout: 20_000, windowsHide: true }).status === 0) { removeFile({ path: link.old }); return link.path; }
+    } catch { /* 회사 컴퓨터의 정책 등: 아래의 예전 바로가기로 */ }
+    return writeFile(shortcutFile({ platform, desktopDir, ...options }));
+  }
+  const path = writeFile(shortcutFile({ platform, desktopDir, ...options }));
+  if (platform === "darwin") { try { run("osascript", ["-l", "JavaScript", "-e", MAC_ICON, iconPath({ platform, ...(options.bin ? { bin: options.bin } : {}) }), path], { stdio: "ignore", timeout: 20_000 }); } catch { /* 그림 없이 */ } }
+  return path;
+}
+const MAC_ICON = 'ObjC.import("AppKit"); function run(a) { return $.NSWorkspace.sharedWorkspace.setIconForFileOptions($.NSImage.alloc.initWithContentsOfFile(a[0]), a[1], 0); }';
 
 /** 창 없이 뒤에서 돌 때 프로그램을 찾을 길. launchd는 /usr/bin:/bin만 줘서 claude·codex를 못 찾는다 */
 export function backgroundPath({ platform = process.platform, home = homedir(), node = process.execPath, env = process.env } = {}) {
@@ -206,6 +240,7 @@ export function urlScheme({ platform = process.platform, home = homedir(), node 
       on: [
         ["mkdir", "-p", dirname(app)],
         ["osacompile", "-o", app, ...lines.flatMap((line) => ["-e", line])],
+        ["cp", iconPath({ platform, bin }), j(app, "Contents", "Resources", "applet.icns")],
         ["plutil", "-replace", "CFBundleIdentifier", "-string", `${LABEL}.start`, plist],
         ["plutil", "-replace", "LSUIElement", "-bool", "true", plist],
         ["plutil", "-replace", "CFBundleURLTypes", "-json", JSON.stringify([{ CFBundleURLName: `${LABEL}.start`, CFBundleURLSchemes: [URL_SCHEME] }]), plist],
