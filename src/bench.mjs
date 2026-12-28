@@ -38,7 +38,7 @@ export const PERMISSION_TOOL = Object.freeze({ name: "ask_permission", title: "�
  * 작업 폴더 열기. 사용자의 물음에 답하는 첫 부분에는 이 도구만 있다(relay.mjs): 물음마다 설계를 내려놓고 폴더를 훑느라
  * 첫마디가 늦어지지 않게, 파일이나 명령이 정말 필요할 때만 부르게 한다. 부르면 파일·명령·컴파일 도구가 모두 있는 상태로 이어진다.
  */
-export const OPEN_TOOL = Object.freeze({ name: "open_workspace", title: "작업 폴더 열기", description: "이 프로젝트의 작업 폴더를 열어요. 파일을 읽거나 고치고, 명령을 실행하고, 펌웨어 컴파일·보드에 올리기·시리얼 읽기·기기 설치를 하려면 먼저 불러요. 물음에 답하는 데는 필요 없어요. 부르기 전에 지금 답할 수 있는 말을 먼저 해요.", inputSchema: { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", description: "폴더를 열어 할 일 한 줄" } } } });
+export const OPEN_TOOL = Object.freeze({ name: "open_workspace", title: "작업 폴더 열기", description: "이 프로젝트의 작업 폴더를 열어요. 파일을 읽거나 고치고, 명령을 실행하고, 펌웨어 컴파일·보드에 올리기·시리얼 읽기·기기 설치를 하려면 먼저 불러요. 담당 달그락이 있으면 그 일은 담당에게 넘어가고 바로 돌아와요. 물음에 답하는 데는 필요 없어요. 부르기 전에 지금 답할 수 있는 말을 먼저 해요.", inputSchema: { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", description: "할 일 한 줄. 어느 장치의 무엇이 어떻게 안 되는지까지" }, title: { type: "string", description: "할 일의 이름. 짧은 명사 2~3낱말" }, who: { type: "string", enum: ["hw", "sw"], description: "맡을 달그락: 보드 코드·회로는 hw, 앱·웹은 sw" } } } });
 export const BENCH_TITLES = new Map([...BENCH_TOOLS, OPEN_TOOL].map((t) => [t.name, t.title]));
 export const INSTALL_HINTS = {
   pio: "PlatformIO가 이 컴퓨터에 없어요. 연결 앱은 PlatformIO를 대신 깔지 않아요. 사용자에게 https://platformio.org/install/cli 의 안내대로 설치해 달라고 하거나, Arduino 스케치(.ino)로 만들면 연결 앱이 arduino-cli를 준비해 컴파일할 수 있어요.",

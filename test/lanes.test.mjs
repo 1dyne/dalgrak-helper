@@ -11,7 +11,7 @@ delete process.env.DALGRAK_CODING; delete process.env.DALGRAK_ENGINE;
 const log = join(mkdtempSync(join(tmpdir(), "fake-claude-lanes-")), "log.json");
 process.env.DALGRAK_CLAUDE_BIN = fileURLToPath(new URL("./fake-claude.mjs", import.meta.url)); process.env.FAKE_CLAUDE_LOG = log;
 
-const { answer, createLanes, helloOf, serve } = await import("../src/relay.mjs");
+const { answer, createLanes, handOver, helloOf, serve } = await import("../src/relay.mjs");
 const { acquire, holder, tryAcquire, withLock } = await import("../src/locks.mjs");
 const { buildInstructions } = await import("../src/agent.mjs");
 const { runClaudeTurn, savedSession } = await import("../src/claude-code.mjs");
@@ -150,11 +150,31 @@ test("물음에는 먼저 답한다: 설계를 내려놓지도, 폴더를 열지
   const s = seen();
   assert.match(s.stdin, /지금 상황[\s\S]*모터 선 잇기[\s\S]*# 사용자의 이번 말\n선은 몇 cm로 잘라요\?/);
   assert.ok(!s.system.includes("모터 선 잇기"), "바뀌는 글은 지침에 넣지 않는다");
-  assert.ok(!s.system.includes("첫 도구 호출 전에 get_project")); assert.match(s.system, /이번 말에 먼저 답한다/); assert.match(s.system, /카드로 맡기고/);
+  assert.ok(!s.system.includes("첫 도구 호출 전에 get_project")); assert.match(s.system, /이번 말에 먼저 답한다/); assert.match(s.system, /이 턴에서 하지 않고 hw·sw 달그락에게 맡긴다/); assert.match(s.system, /맡길 수 없다고 하면 그때는 직접 한다/);
   assert.match(s.system, /open_workspace/);
   assert.equal(s.mcp.mcpServers.bench.env.DALGRAK_BENCH_MODE, "open");
   assert.equal(s.mcp.mcpServers.dalgrak.headers["x-dalgrak-job"], "선은 몇 cm로 잘라요?");
   assert.ok(!s.args.includes("--resume"), "하다 만 코드 작업의 세션을 끌고 오지 않는다");
+});
+
+test("대장이 작업 폴더를 부르면 담당에게 넘기고 바로 돌아온다. 넘길 수 없으면 그때 직접 연다", async () => {
+  process.env.FAKE_CLAUDE_OPEN = "컴파일이 안 되는 까닭 찾기"; const asked = [];
+  const run = async (reply, more = { delegate: true }) => {
+    const f = folders(), said = []; asked.length = 0;
+    const open = async (...a) => ({ ...(await f.open(...a)), dir: mkdtempSync(join(tmpdir(), "lanes-hand-")), mailbox: mkdtempSync(join(tmpdir(), "lanes-mail-")), rules: "", note: "", activity: { commands: [], ops: [], denied: [], edits: new Set(), dalgrakTools: [] }, claude: { settings: {}, canAsk: false, features: {} } });
+    const text = await answer({ job: job("컴파일이 왜 안 돼요?", "main", { now: NOW, projectId: `hand-${Math.random()}`, ...more }), context, version: "0", onDelta() {}, onStatus: (t) => said.push(t), open, claudeTurn: claudeReal,
+      hand: (j, args) => handOver(j, args, async (path, body) => { asked.push({ path, body }); return reply(); }) });
+    return { text, opened: f.opened, said, log: seen() };
+  };
+  try {
+    const ok = await run(() => Response.json({ handed: true, text: "넘겼어요. HW 달그락이 시작했어요." }));
+    assert.equal(ok.opened, 0, "대장의 턴에서는 폴더를 열지 않는다"); assert.ok(ok.said.includes("담당 달그락에게 맡겼어요"));
+    assert.equal(asked[0].path, "/api/helper/handoff"); assert.match(asked[0].body.reason, /컴파일이 안 되는 까닭/); assert.equal(asked[0].body.jobId, "컴파일이 왜 안 돼요?");
+    assert.match(ok.log.calls[0].result.content[0].text, /HW 달그락이 시작했어요/);
+    // 자리가 없음·옛 서버(404)·연결 끊김·맡길 수 없는 프로젝트: 할 수 있는 일은 그대로다
+    for (const reply of [() => Response.json({ handed: false }), () => new Response("", { status: 404 }), () => { throw new Error("끊김"); }]) assert.equal((await run(reply)).opened, 1);
+    assert.equal((await run(() => { throw new Error("부르면 안 됨"); }, {})).opened, 1); assert.equal(asked.length, 0);
+  } finally { delete process.env.FAKE_CLAUDE_OPEN; }
 });
 
 test("파일이 필요하면 답한 뒤 폴더를 열어 이어서 한다. 도구는 줄지 않는다", async () => {
@@ -196,7 +216,7 @@ test("지침: 옛 서버의 일은 그대로, 뒤에서 하는 일은 맡은 카
   const old = buildInstructions({ serverInstructions: "S", guide: "G", job: { projectId: "p", channel: "main" } });
   assert.match(old, /첫 도구 호출 전에 get_project/); assert.ok(!old.includes("먼저 답한다"));
   const bg = buildInstructions({ serverInstructions: "S", guide: "G", job: back("fw", "hw") });
-  assert.match(bg, /「카드 fw」 하나만 끝까지/); assert.match(bg, /사용자 차례로 돌리며/);
+  assert.match(bg, /「카드 fw」\(cardId: c-fw\) 하나만 끝까지/); assert.match(bg, /사용자 차례로 돌리며/);
 });
 
 test("도구 호출에 일 번호를 싣는 것은 서버가 여러 일을 받을 때만", () => {

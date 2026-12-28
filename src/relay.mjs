@@ -66,6 +66,21 @@ async function openFolder({ open, args, job, log, onStatus, signal }) {
 }
 
 /**
+ * 대장이 사람의 말에 답하다가 작업 폴더가 필요하다고 할 때, 그 일을 담당 달그락에게 넘긴다. 넘기면 바로 돌아와 사람과 이야기를 잇는다:
+ * 컴파일이 안 되는 까닭을 대장이 직접 살피느라 사람을 몇 분씩 기다리게 하지 않는다.
+ * 옛 서버이거나 뒤에서 일할 자리가 없으면 null이고, 그때는 이 턴에서 폴더를 연다(할 수 있는 일은 줄지 않는다).
+ */
+export async function handOver(job, args, call = dalgrak.call) {
+  if (!job.delegate) return null;
+  const text = (value, max) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined);
+  try {
+    const response = await call("/api/helper/handoff", { jobId: job.id, reason: text(args?.reason, 400) ?? "", title: text(args?.title, 80), owner: ["hw", "sw"].includes(args?.who) ? args.who : undefined }, { timeoutMs: 15_000 });
+    const body = response.ok ? await response.json() : null;
+    return body?.handed && typeof body.text === "string" ? body.text : null;
+  } catch { return null; }
+}
+
+/**
  * 한 턴을 고른 엔진으로 한다. Codex가 없거나 아무 말도 하기 전에 실패하면, 그 턴만 일반 엔진으로 한다.
  * (이미 글이 흘러나온 뒤의 실패는 그대로 알린다 — 같은 말을 두 번 하게 하지 않는다.)
  *
@@ -73,9 +88,9 @@ async function openFolder({ open, args, job, log, onStatus, signal }) {
  * 코딩 권한을 허락했으면 프로젝트 작업 폴더에서 일하고, 아니면 지금까지처럼 대화와 설계만 한다.
  *
  * 서버가 '지금 상황'(job.now)을 함께 넘긴 사람의 말은 물음에 먼저 답한다: 설계를 내려놓거나 폴더를 훑지 않고 AI를 바로 부르고,
- * AI가 파일이나 명령이 필요하다고 할 때(open_workspace) 그때 폴더를 열어 이어서 한다.
+ * AI가 파일이나 명령이 필요하다고 할 때(open_workspace) 담당 달그락에게 넘기고(handOver), 넘길 수 없으면 그때 폴더를 열어 이어서 한다.
  */
-export async function answer({ job, context, version, onDelta, onStatus, onActivity = () => {}, onApproval = () => {}, log = () => {}, which = engine(), codexTurn = runCodexTurn, responsesTurn = runTurn, claudeTurn = runClaudeTurn, open = openCoding, benchBin, signal }) {
+export async function answer({ job, context, version, onDelta, onStatus, onActivity = () => {}, onApproval = () => {}, log = () => {}, which = engine(), codexTurn = runCodexTurn, responsesTurn = runTurn, claudeTurn = runClaudeTurn, open = openCoding, hand = handOver, benchBin, signal }) {
   const model = context.models.some((m) => m.slug === job.model) ? job.model : context.model;
   const instructions = buildInstructions({ serverInstructions: context.serverInstructions, guide: context.guide, job });
   const claude = isClaudeModel(model);
@@ -93,6 +108,8 @@ export async function answer({ job, context, version, onDelta, onStatus, onActiv
       const asked = { reason: null };
       const onOpen = async (args) => {
         if (coding) return { ok: true, text: "작업 폴더가 열려 있어요. 여기서 말을 마치면 이어서 해요." };
+        const handed = await hand(job, args);
+        if (handed) { onStatus("담당 달그락에게 맡겼어요"); return { ok: true, text: handed }; }
         const opened = await openNow();
         if (opened.off) return { ok: false, text: opened.off };
         coding = opened; asked.reason = String(args?.reason ?? "").slice(0, 400);
