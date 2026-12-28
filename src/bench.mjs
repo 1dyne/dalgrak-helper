@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { gate as realGate, sha256 } from "./approvals.mjs";
-import { ALLOWED_CORES, ARDUINO_CLI_VERSION, CompileFailure, arduinoCliAsset, ensureArduinoCli, ensureCore, runCommand, withHeartbeat } from "./compile.mjs";
+import { ALLOWED_CORES, ARDUINO_CLI_VERSION, CompileFailure, arduinoCliAsset, compileWithCore, coreHeaderText, ensureArduinoCli, runCommand, withHeartbeat } from "./compile.mjs";
 import { classifyCommand, inside, relInside } from "./guard.mjs";
+import { onYield, portBusyFor } from "./session.mjs";
 import { slugOf } from "./workspace.mjs";
 
 // 작업대(bench): AI가 청하면 연결 앱 본체가 대신 해 주는 정해진 일들.
@@ -108,7 +109,7 @@ export function deviceManifest(folder) {
 }
 
 /** 몇 초 동안 프로그램의 출력을 모으고 끝낸다 (시리얼 읽기) */
-export function listenFor(cmd, args, { seconds, send = null, env = process.env, cwd, maxBytes = 200_000 }) {
+export function listenFor(cmd, args, { seconds, send = null, env = process.env, cwd, maxBytes = 200_000, signal }) {
   return new Promise((resolve) => {
     let child;
     try { child = spawn(cmd, args, { shell: false, windowsHide: true, env, cwd, stdio: ["pipe", "pipe", "pipe"] }); }
@@ -119,6 +120,7 @@ export function listenFor(cmd, args, { seconds, send = null, env = process.env, 
     child.stdin.on("error", () => {});
     const sender = send ? setTimeout(() => { try { child.stdin.write(`${send}\n`); } catch { /* 닫힘 */ } }, 1500) : null;
     const timer = setTimeout(() => { try { child.kill(); } catch { /* 이미 꺼짐 */ } }, seconds * 1000);
+    signal?.addEventListener("abort", () => { try { child.kill(); } catch { /* 이미 꺼짐 */ } }, { once: true });
     const done = (code, extra = "") => { clearTimeout(timer); clearTimeout(sender); resolve({ code, stdout, stderr: stderr + extra }); };
     child.on("error", (error) => done(-1, `\n${error.message}`));
     child.on("close", (code) => done(code));
@@ -162,10 +164,25 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     if (fqbn.length > 200 || !FQBN.test(fqbn)) return { error: fail(op, `보드 이름(FQBN)이 이상해요: ${String(fqbn).slice(0, 80)}`) };
     const core = fqbn.split(":").slice(0, 2).join(":");
     if (!Object.hasOwn(ALLOWED_CORES, core)) return { error: fail(op, `이 보드 지원 파일(${core})은 연결 앱이 아직 설치하지 않아요. 쓸 수 있는 것: ${Object.keys(ALLOWED_CORES).join(", ")}. 다른 보드는 PlatformIO 프로젝트(platformio.ini)로 만들면 사용자의 PlatformIO로 컴파일할 수 있어요.`) };
-    return { fqbn, core, coreUrl: ALLOWED_CORES[core], coreVersion: folder.board?.core === core ? folder.board.coreVersion ?? null : null };
+    return { fqbn, core, coreUrl: ALLOWED_CORES[core], // 폴더로 보드를 못 찾아도 같은 코어의 버전을 따른다. 그래도 모르면 ensureCore가 이 앱에 적힌 버전으로 맞춘다
+      coreVersion: [folder.board, ...boards].find((b) => b?.core === core && b.coreVersion)?.coreVersion ?? null };
   }
 
-  const buildDir = (rel) => { const path = join(dir, ".dalgrak", "build", slugOf(rel)); mkdirSync(path, { recursive: true }); return path; };
+  /**
+   * 컴파일할 자리. 스케치를 짧은 영문 경로로 옮겨 만든다: 작업 폴더(~/Dalgrak/한글 이름/…)는 길고 한글이 들어 있어서
+   * 윈도의 컴파일러가 코어의 파일까지 못 찾는 일이 있다. 빌드 폴더는 남겨 두어 다음 컴파일이 빠르다.
+   */
+  function buildPlace(folder, fresh) {
+    const root = join(cdeps.buildRoot ?? join(dir, ".dalgrak", "b"), sha256(`${dir}\n${folder.rel}`).slice(0, 8));
+    const src = join(root, basename(folder.full)); const build = join(root, "out");
+    rmSync(src, { recursive: true, force: true });
+    if (fresh) rmSync(build, { recursive: true, force: true });
+    mkdirSync(build, { recursive: true });
+    cpSync(folder.full, src, { recursive: true, preserveTimestamps: true, filter: (from) => from === folder.full || (!basename(from).startsWith(".") && !lstatSync(from).isSymbolicLink()) });
+    return { src, build };
+  }
+  /** 컴파일러의 글에 나온 임시 경로를 작업 폴더의 경로로 바꾼다. AI와 사람이 아는 이름은 그쪽이다 */
+  const readable = (text, place, folder) => String(text ?? "").replaceAll(place.src, folder.rel);
 
   async function arduinoCli() {
     try { return { cli: await ensureArduinoCli(say) }; }
@@ -195,18 +212,22 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     if (!kind.sketch) return fail(op, `Arduino 스케치는 폴더 이름과 같은 이름의 .ino가 있어야 해요. ${folder.rel}/ 에는 ${kind.inos.join(", ")} 만 있어요. ${basename(folder.full)}.ino 로 이름을 맞춰 주세요.`);
     const board = fqbnOf(op, folder, args.fqbn); if (board.error) return board.error;
     const ready = await arduinoCli(); if (ready.error) return fail(op, ready.error, "arduino-cli를 준비하지 못했어요");
-    try { await ensureCore(ready.cli, board, say); }
-    catch (error) { return fail(op, error instanceof CompileFailure ? error.message : `보드 지원 파일을 준비하지 못했어요: ${error?.message ?? error}`, "보드 지원 파일을 준비하지 못했어요"); }
-    onStatus("펌웨어를 컴파일하는 중");
-    const build = buildDir(folder.rel);
-    const r = await withHeartbeat(say, (m) => `컴파일하고 있어요 (${m}분 지남).`, run(ready.cli, ["compile", `--fqbn=${board.fqbn}`, "--build-path", build, ...(board.coreUrl ? ["--additional-urls", board.coreUrl] : []), ...cliArgs(), folder.full], { timeoutMs: TIME.compile, cwd: folder.full }));
-    const log = `${r.stdout}\n${r.stderr}`;
+    let place; let r;
+    try {
+      r = await compileWithCore(ready.cli, board, say, async ({ fresh }) => {
+        onStatus("펌웨어를 컴파일하는 중");
+        place = buildPlace(folder, fresh);
+        return withHeartbeat(say, (m) => `컴파일하고 있어요 (${m}분 지남).`, run(ready.cli, ["compile", `--fqbn=${board.fqbn}`, "--build-path", place.build, ...(board.coreUrl ? ["--additional-urls", board.coreUrl] : []), ...cliArgs(), place.src], { timeoutMs: TIME.compile, cwd: place.src }));
+      }, { keepsBuild: true });
+    } catch (error) { return fail(op, error instanceof CompileFailure ? error.message : `보드 지원 파일을 준비하지 못했어요: ${error?.message ?? error}`, "보드 지원 파일을 준비하지 못했어요"); }
+    const log = readable(`${r.stdout}\n${r.stderr}`, place, folder);
+    if (r.coreHeader) return fail(op, `${coreHeaderText(r.coreHeader)}\n스케치를 고치지 마세요. 서버에서 되는지 code_compile로 확인하고, 되면 화면의 '올리기'로 올리게 해 주세요.\n${tail(log, 1500)}`, `컴파일 실패: 보드 지원 파일의 ${r.coreHeader}가 없음`);
     if (r.code !== 0) {
       const missing = log.match(/fatal error: ([A-Za-z0-9_./-]+\.h): No such file or directory/)?.[1];
       return fail(op, `컴파일이 실패했어요${r.timedOut ? " (8분을 넘겨 멈췄어요)" : ""}.${missing ? ` ${missing} 를 찾지 못했어요. 라이브러리가 없으면 bench_library로 정확한 이름과 버전을 청해 주세요.` : ""}\n${tail(log)}`, `컴파일 실패: arduino-cli compile --fqbn=${board.fqbn} ${folder.rel}`);
     }
     note(op, true, `컴파일: arduino-cli compile --fqbn=${board.fqbn} ${folder.rel}`);
-    return { ok: true, kind: "arduino", folder, board, cli: ready.cli, build, text: `컴파일됐어요 (arduino-cli, ${board.fqbn}, ${folder.rel}).\n${tail(r.stdout, 1500)}` };
+    return { ok: true, kind: "arduino", folder, board, cli: ready.cli, place, text: `컴파일됐어요 (arduino-cli, ${board.fqbn}, ${folder.rel}).\n${tail(r.stdout, 1500)}` };
   }
 
   async function ports(op = "bench_ports") {
@@ -235,18 +256,23 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     return result.ok ? "달그락에 올린 기록을 남겼어요." : `달그락에 올린 기록을 남기지 못했어요: ${String(result.text).split("\n")[0].slice(0, 160)}`;
   }
 
+  /** 화면이 같은 보드를 쓰는 중이면 비켜 준다. 포트는 한 번에 한 곳만 열 수 있다 */
+  const portTaken = (op) => (portBusyFor() ? fail(op, `지금 화면에서 보드에 올리는 중이라 포트를 비켜 뒀어요. ${Math.max(10, Math.ceil(portBusyFor() / 1000))}초쯤 뒤에 다시 불러 주세요.`, "화면이 보드를 쓰는 중이라 기다렸어요") : null);
+
   async function upload(args) {
     const op = "bench_upload";
     const folder = folderOf(op, args.folder); if (folder.error) return folder.error;
+    const taken = portTaken(op); if (taken) return taken;
     const allowed = await ask("upload", folder.rel, `${folder.rel} 의 펌웨어를 연결된 보드(${folder.board?.name ?? "보드"})에 올려요`, "보드에 들어 있던 프로그램은 새것으로 바뀌어요.");
     if (!allowed.ok) { activity.denied.push({ what: `보드에 올리기 (${folder.rel})`, why: allowed.how === "denied" ? "사용자가 허락하지 않았어요" : "확인을 받지 못했어요" }); return { ok: false, text: allowed.message }; }
     const built = await compile(args, op); if (!built.ok) return built;
+    const late = portTaken(op); if (late) return late;
     const picked = await pickPort(op, args.port); if (picked.error) return picked.error;
     onStatus("보드에 올리는 중");
     let r; let how;
     if (built.kind === "pio") { how = `pio run -t upload --upload-port ${picked.port}`; r = await beat("보드에 올리고 있어요", run("pio", ["run", "-d", folder.full, "-t", "upload", "--upload-port", picked.port], { timeoutMs: TIME.upload, cwd: folder.full })); }
     else if (built.kind === "idf") { how = `idf.py -p ${picked.port} flash`; r = await beat("보드에 올리고 있어요", run("idf.py", ["-C", folder.full, "-p", picked.port, "flash"], { timeoutMs: TIME.upload, cwd: folder.full })); }
-    else { how = `arduino-cli upload -p ${picked.port} --fqbn ${built.board.fqbn}`; r = await beat("보드에 올리고 있어요", run(built.cli, ["upload", "-p", picked.port, `--fqbn=${built.board.fqbn}`, "--input-dir", built.build, ...cliArgs(), folder.full], { timeoutMs: TIME.upload, cwd: folder.full })); }
+    else { how = `arduino-cli upload -p ${picked.port} --fqbn ${built.board.fqbn}`; r = await beat("보드에 올리고 있어요", run(built.cli, ["upload", "-p", picked.port, `--fqbn=${built.board.fqbn}`, "--input-dir", built.place.build, ...cliArgs(), built.place.src], { timeoutMs: TIME.upload, cwd: built.place.src })); }
     const version = firmwareVersion(folder.full);
     const ok = r.code === 0;
     const recorded = await record(version, ok, how);
@@ -258,6 +284,7 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
   async function serial(args) {
     const op = "bench_serial";
     const folder = args.folder ? folderOf(op, args.folder) : null; if (folder?.error) return folder.error;
+    const taken = portTaken(op); if (taken) return taken;
     const seconds = Math.min(60, Math.max(1, Number.isInteger(args.seconds) ? args.seconds : 8));
     const baud = Number.isInteger(args.baud) && args.baud >= 300 && args.baud <= 4_000_000 ? args.baud : design?.dataContract?.baud ?? folder?.board?.baud ?? 115200;
     const send = typeof args.send === "string" && args.send.length <= 200 && !/[\r\n]/.test(args.send) ? args.send : null;
@@ -265,9 +292,13 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     const usePio = folder && projectKind(folder.full).kind === "pio" && !existsSync(cliPath());
     let r;
     onStatus("시리얼 줄을 읽는 중");
-    if (usePio) r = await listen("pio", ["device", "monitor", "--port", picked.port, "--baud", String(baud), "--quiet"], { seconds, send });
-    else { const ready = await arduinoCli(); if (ready.error) return fail(op, ready.error, "arduino-cli를 준비하지 못했어요"); r = await listen(ready.cli, ["monitor", "-p", picked.port, "--config", `baudrate=${baud}`, "--quiet", ...cliArgs()], { seconds, send }); }
+    const yielding = new AbortController(); const unwatch = onYield(() => yielding.abort()); const signal = yielding.signal;
+    try {
+    if (usePio) r = await listen("pio", ["device", "monitor", "--port", picked.port, "--baud", String(baud), "--quiet"], { seconds, send, signal });
+    else { const ready = await arduinoCli(); if (ready.error) return fail(op, ready.error, "arduino-cli를 준비하지 못했어요"); r = await listen(ready.cli, ["monitor", "-p", picked.port, "--config", `baudrate=${baud}`, "--quiet", ...cliArgs()], { seconds, send, signal }); }
+    } finally { unwatch(); }
     const lines = String(r.stdout).split(/\r?\n/).map((l) => l.replace(/[\u0000-\u0008\u000b-\u001f]/g, "").trimEnd()).filter(Boolean).slice(0, 300);
+    if (signal.aborted && !lines.length) return portTaken(op) ?? fail(op, "화면이 보드를 쓰려고 해서 읽기를 멈췄어요. 잠시 뒤 다시 불러 주세요.");
     if (!lines.length) return fail(op, `${seconds}초 동안 ${picked.port} 에서 아무 줄도 오지 않았어요 (속도 ${baud}).${r.stderr.trim() ? `\n${tail(r.stderr, 600)}` : ""}\n확인할 것: 통신 속도가 펌웨어의 Serial.begin 숫자와 같은지, 다른 프로그램이 포트를 쓰고 있지 않은지, 펌웨어가 주기적으로 줄을 보내는지. 줄이 없는 것을 정상이라고 말하지 마세요.`, `시리얼: ${picked.port} 에서 ${seconds}초 동안 줄이 없었어요`);
     let checked = "데이터 약속이 아직 없어 검사하지 않았어요.";
     if (design?.dataContract && job.projectId) {

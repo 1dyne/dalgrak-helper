@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { session } from "./session.mjs";
 import { buildInstructions, friendly, listModels, runTurn, TurnError } from "./agent.mjs";
 import * as dalgrak from "./dalgrak.mjs";
 import * as openai from "./openai-auth.mjs";
@@ -187,6 +188,7 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
       failures = 0;
       const { job, account, features: offered, standby } = await response.json();
       features = Array.isArray(offered) ? offered : [];
+      Object.assign(session, { device, features }); // 컴파일 고리도 같은 이름표를 쓴다
       setWebAsk(features.includes("approval_web"));
       if (!!standby !== waiting) {
         waiting = !!standby;

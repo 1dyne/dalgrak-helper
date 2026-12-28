@@ -73,6 +73,7 @@ const BOARD_TABLE = [
   { match: /raspberry\s*pi(?!\s*pico)|라즈베리\s*파이(?!\s*피코)|jetson|orange\s*pi|radxa|rock\s*(pi|\d)|beaglebone|luckfox|milk-?v|리눅스|linux/i, kind: "linux" },
   { match: /atom\s*s3/i, kind: "mcu", fqbn: "esp32:esp32:m5stack_atoms3:CDCOnBoot=cdc,PartitionScheme=default_8MB", core: "esp32:esp32", coreUrl: ESP32_URL, baud: 115200 },
   { match: /xiao.*esp32[-\s]?s3/i, kind: "mcu", fqbn: "esp32:esp32:XIAO_ESP32S3", core: "esp32:esp32", coreUrl: ESP32_URL, baud: 115200 },
+  { match: /xiao.*esp32[-\s]?c3/i, kind: "mcu", fqbn: "esp32:esp32:XIAO_ESP32C3", core: "esp32:esp32", coreUrl: ESP32_URL, baud: 115200 },
   { match: /esp32.*(devkit|wroom)|devkit\s*v1/i, kind: "mcu", fqbn: "esp32:esp32:esp32", core: "esp32:esp32", coreUrl: ESP32_URL, baud: 115200 },
   { match: /arduino\s*uno|\buno\s*r3\b/i, kind: "mcu", fqbn: "arduino:avr:uno", core: "arduino:avr", coreUrl: null, baud: 9600 },
   { match: /arduino\s*nano(?!\s*(33|esp|every|rp))/i, kind: "mcu", fqbn: "arduino:avr:nano:cpu=atmega328", core: "arduino:avr", coreUrl: null, baud: 9600 },

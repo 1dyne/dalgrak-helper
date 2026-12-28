@@ -95,11 +95,11 @@ test("full flow: no tool → asks → downloads → checksum ok → core install
   assert.ok(order.includes("core install") && order.at(-1) === "compile --fqbn=esp32:esp32:m5stack_atoms3:CDCOnBoot=cdc,PartitionScheme=default_8MB");
   const compile = w.calls.find((c) => c[1] === "compile");
   assert.deepEqual(compile.slice(1), ["compile", `--fqbn=${job.fqbn}`, "--build-path", "/tmp/w1/build", "--output-dir", "/tmp/w1/out", "--additional-urls", ESP32_URL, "--config-file", "/app/arduino/arduino-cli.yaml", "/tmp/w1/sam"]);
-  assert.deepEqual(w.calls.find((c) => c[2] === "install").slice(1), ["core", "install", "esp32:esp32", "--additional-urls", ESP32_URL, "--config-file", "/app/arduino/arduino-cli.yaml"]);
+  assert.deepEqual(w.calls.find((c) => c[2] === "install").slice(1), ["core", "install", "esp32:esp32@3.3.13", "--additional-urls", ESP32_URL, "--config-file", "/app/arduino/arduino-cli.yaml"]);
   assert.ok(w.calls.find((c) => c[0] === "download")[1].endsWith(LINUX));
   // 사람에게 한 줄씩: 도구 내려받기, 보드 지원 파일(크기와 시간), 컴파일
   assert.match(w.said[0], /arduino-cli 1\.6\.0.*처음 한 번 내려받고/);
-  assert.ok(w.said.some((t) => /보드 지원 파일\(esp32:esp32\).*1GB.*분/.test(t)));
+  assert.ok(w.said.some((t) => /보드 지원 파일\(esp32:esp32@3\.3\.13\).*1\.3GB.*분/.test(t)));
   assert.ok(w.said.some((t) => t.includes("컴파일")));
   // 이 앱 전용 설정 파일로 돌고, 임시 폴더는 지운다
   assert.match(w.files.get("/app/arduino/arduino-cli.yaml"), /data: '\/app\/arduino\/data'/);
@@ -231,6 +231,7 @@ test("real deps write only inside the temp folder and remove it afterwards", asy
   const cli = join(home, `arduino-cli-${ARDUINO_CLI_VERSION}`, "arduino-cli");
   let work = null;
   deps.exists = (p) => p === cli || existsSync(p);
+  deps.missingCore = async () => []; // 코어는 가짜라 파일 확인을 건너뛴다(따로 본다: toolbox.test.mjs)
   deps.run = async (cmd, args) => {
     if (args[0] === "version") return { code: 0, stdout: ARDUINO_CLI_VERSION, stderr: "" };
     if (args[0] === "core") return { code: 0, stdout: coreListed, stderr: "" };
@@ -320,13 +321,13 @@ test("coreVersion: installs that exact version, re-installs when a different one
   const same = fakeWorld({ hasCli: true, hasCore: true, installedVersion: "3.3.13" });
   await compileOne(pinned, same.deps);
   assert.ok(!same.calls.some((c) => c[2] === "install" || c[0] === "consent"));
-  // 버전이 없으면(null 포함) 설치된 것을 그대로 쓰고, 없을 때는 색인의 최신을 받는다
+  // 버전이 없는 요청(옛 서버, AI가 폴더만 알려 준 때)도 이 앱에 적힌 버전으로 맞춘다: 두 길이 서로 다른 버전을 번갈아 깔지 않게
   const any = fakeWorld({ hasCli: true, hasCore: true, installedVersion: "3.3.8" });
   await compileOne({ ...job, coreVersion: null }, any.deps);
-  assert.ok(!any.calls.some((c) => c[2] === "install"));
+  assert.deepEqual(any.calls.find((c) => c[2] === "install").slice(1, 4), ["core", "install", "esp32:esp32@3.3.13"]);
   const latest = fakeWorld({ hasCli: true });
   await compileOne(job, latest.deps);
-  assert.deepEqual(latest.calls.find((c) => c[2] === "install").slice(1, 4), ["core", "install", "esp32:esp32"]);
+  assert.deepEqual(latest.calls.find((c) => c[2] === "install").slice(1, 4), ["core", "install", "esp32:esp32@3.3.13"]);
   for (const v of ["latest", "3.3", "3.3.13-rc1", "3.3.13 --foo", "../3.3.1", 3.3, "", "1.2.3.4"]) assert.throws(() => validateJob({ ...job, coreVersion: v }), CompileFailure, String(v));
   assert.equal(validateJob(pinned).coreVersion, "3.3.13");
 });

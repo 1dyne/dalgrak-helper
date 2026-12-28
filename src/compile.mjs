@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { session, yieldPort } from "./session.mjs";
+import { PINNED_CORES, installingTools, lockFile, missingCoreFiles, missingCoreHeader, usingTools } from "./toolbox.mjs";
 
 // 펌웨어 컴파일. 달그락 대장간 화면에서 "펌웨어 만들기"를 누르면, 이 컴퓨터의 연결 앱이
 // arduino-cli로 컴파일해 결과 파일(바이너리)을 서버 우체통으로 돌려준다. 서버는 그 파일을
@@ -186,7 +188,9 @@ export async function ensureArduinoCli(deps) {
   const dir = join(deps.arduinoDir, `arduino-cli-${ARDUINO_CLI_VERSION}`);
   const cli = join(dir, asset.binary);
   await deps.mkdir(deps.arduinoDir);
-  await deps.writeText(deps.cliConfig, cliConfigText(deps.arduinoDir));
+  // 같은 글이면 다시 쓰지 않는다: 쓰는 찰나에 다른 쪽의 arduino-cli가 읽으면 빈 설정으로 돈다
+  const config = cliConfigText(deps.arduinoDir);
+  if ((await deps.readText?.(deps.cliConfig)) !== config) await deps.writeText(deps.cliConfig, config);
   if (deps.exists(cli)) {
     const v = await deps.run(cli, ["version", ...base(deps)], { timeoutMs: TIMEOUTS.version });
     if (v.code === 0 && v.stdout.includes(ARDUINO_CLI_VERSION)) return cli;
@@ -194,6 +198,8 @@ export async function ensureArduinoCli(deps) {
   if (!(await deps.consent(deps.say))) throw new CompileFailure("이 컴퓨터에서 펌웨어 만들기 도구 내려받기를 허락하지 않으셨어요. 쓰려면 연결 앱 창에서 'dalgrak-helper compile on'을 실행하고 다시 눌러 주세요.", "consent_denied");
   const expected = ARDUINO_CLI_SHA256[asset.name];
   if (!expected) throw new CompileFailure(`이 컴퓨터용 arduino-cli(${asset.name})의 지문이 앱에 없어 내려받지 않았어요.`, "no_checksum");
+  return installingTools(deps, async (waited) => {
+  if (waited && deps.exists(cli)) return cli; // 기다리는 동안 다른 쪽이 받아 두었다
   await deps.say(`펌웨어를 만들 도구(arduino-cli ${ARDUINO_CLI_VERSION}, 약 20MB)가 없어서 처음 한 번 내려받고 있어요. 1~2분 걸려요.`);
   // 1) Arduino가 공개한 체크섬 파일이 앱에 적힌 값과 같아야 한다
   let published;
@@ -223,6 +229,7 @@ export async function ensureArduinoCli(deps) {
   if (v.code !== 0) throw new CompileFailure(`arduino-cli를 내려받았지만 실행되지 않아요: ${tail(v)}`, "cli_broken");
   await deps.say("펌웨어를 만들 도구를 준비했어요.");
   return cli;
+  });
 }
 
 /** `core list --format json`에서 그 코어의 설치된 버전. 없으면 null. 모양은 버전마다 조금 다르다(배열 또는 {platforms:[…]}) */
@@ -238,7 +245,7 @@ export function installedCoreVersion(stdout, core) {
 export const coreInstalled = (stdout, core) => installedCoreVersion(stdout, core) !== null;
 
 const urlArgs = (coreUrl) => (coreUrl ? ["--additional-urls", coreUrl] : []);
-const CORE_SIZE = { "esp32:esp32": "ESP32는 1GB 넘게 내려받고, 설치하면 2~3GB를 차지해요. 인터넷 속도에 따라 10~30분", "arduino:avr": "약 150MB, 몇 분", "rp2040:rp2040": "수백 MB, 5~15분" };
+const CORE_SIZE = { "esp32:esp32": "ESP32는 약 1.3GB를 내려받고, 설치하면 4GB쯤 차지해요. 인터넷 속도에 따라 10~30분", "arduino:avr": "약 150MB, 몇 분", "rp2040:rp2040": "수백 MB, 5~15분" };
 
 /**
  * 오래 걸리는 일을 하는 동안 몇 분마다 한 줄씩 소식을 보낸다. 서버는 마지막 소식 뒤 10분 조용하면 멈춘 것으로 본다.
@@ -251,22 +258,90 @@ export async function withHeartbeat(deps, text, work) {
   try { return await work; } finally { clearInterval(timer); }
 }
 
-/** 보드 지원 파일(코어)이 설치돼 있게 한다. job.coreVersion이 있으면 그 버전으로 맞춘다. 새로 설치했으면 true */
-export async function ensureCore(cli, job, deps) {
-  const list = await deps.run(cli, ["core", "list", "--format", "json", ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.coreList });
-  const installed = list.code === 0 ? installedCoreVersion(list.stdout, job.core) : null;
-  if (installed && (!job.coreVersion || installed === job.coreVersion)) return false;
-  if (!(await deps.consent(deps.say))) throw new CompileFailure("보드 지원 파일 내려받기를 허락하지 않으셨어요. 쓰려면 'dalgrak-helper compile on'을 실행하고 다시 눌러 주세요.", "consent_denied");
-  const target = job.coreVersion ? `${job.core}@${job.coreVersion}` : job.core;
-  if (installed) await deps.say(`이 펌웨어는 보드 지원 파일 ${job.core} ${job.coreVersion} 버전에 맞춰져 있어요. 지금 설치된 것은 ${installed} 버전이라 ${job.coreVersion} 버전으로 바꿔 설치해요(${CORE_SIZE[job.core] ?? "수백 MB, 몇 분"} 걸릴 수 있어요).`);
-  else await deps.say(`보드 지원 파일(${target})이 없어서 처음 한 번 설치해요. 크기가 커요(${CORE_SIZE[job.core] ?? "수백 MB, 몇 분"} 걸려요). 연결 앱 창을 닫지 말고 기다려 주세요.`);
-  const idx = await withHeartbeat(deps, (m) => `보드 목록을 받고 있어요 (${m}분 지남).`, deps.run(cli, ["core", "update-index", ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.updateIndex }));
-  if (idx.code !== 0) throw new CompileFailure(`보드 목록을 받지 못했어요: ${tail(idx)}`, "index_failed");
-  const inst = await withHeartbeat(deps, (m) => `보드 지원 파일을 설치하고 있어요. 10~30분 걸릴 수 있어요 (${m}분 지남).`, deps.run(cli, ["core", "install", target, ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.coreInstall }));
-  if (inst.code !== 0) throw new CompileFailure(inst.timedOut ? "보드 지원 파일 설치가 너무 오래 걸려 멈췄어요. 인터넷 연결을 확인하고 다시 눌러 주세요." : `보드 지원 파일을 설치하지 못했어요: ${tail(inst)}`, "core_install_failed");
-  await deps.say("보드 지원 파일을 설치했어요. 다음부터는 바로 컴파일해요.");
-  return true;
+/** 설치하는 동안의 소식: 얼마나 받았고 몇 분 지났는지. 받은 크기를 모르면 withHeartbeat와 같다 */
+async function withInstallNews(deps, core, work) {
+  if (!deps.stagedBytes) return withHeartbeat(deps, (m) => `보드 지원 파일을 설치하고 있어요. 10~30분 걸릴 수 있어요 (${m}분 지남).`, work);
+  const total = core === "esp32:esp32" ? " / 약 1300MB" : "";
+  const started = Date.now(); let before = -1; let busy = false;
+  const timer = setInterval(async () => {
+    if (busy) return; busy = true;
+    try {
+      const bytes = await deps.stagedBytes(); const mb = Math.round(bytes / 1e6);
+      const minutes = Math.floor((Date.now() - started) / 60_000); const past = minutes ? `${minutes}분째` : "방금 시작";
+      await deps.say(bytes > before ? `보드 도구를 내려받는 중 · ${mb}MB${total} · ${past}` : `보드 도구를 설치하는 중(푸는 중) · ${past}`);
+      before = bytes;
+    } catch { /* 소식일 뿐이다 */ } finally { busy = false; }
+  }, deps.newsMs ?? 20_000);
+  try { return await work; } finally { clearInterval(timer); }
 }
+
+/**
+ * 보드 지원 파일(코어)이 온전히 설치돼 있게 한다. 새로 설치했으면 true.
+ * 버전: job.coreVersion → 이 앱에 적힌 버전(PINNED_CORES) → 아무 버전. 화면의 올리기와 AI의 컴파일이 같은 버전을 쓴다.
+ * 목록에는 있는데 파일이 빠졌으면(설치 중에 꺼짐, 백신) 지우고 다시 설치한다. repair: 파일이 있어 보여도 다시 설치
+ */
+export async function ensureCore(cli, job, deps, { repair = false } = {}) {
+  const want = job.coreVersion ?? PINNED_CORES[job.core] ?? null;
+  const look = async () => {
+    const list = await deps.run(cli, ["core", "list", "--format", "json", ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.coreList });
+    const installed = list.code === 0 ? installedCoreVersion(list.stdout, job.core) : null;
+    const missing = installed ? (await deps.missingCore?.(job.core, installed)) ?? [] : [];
+    return { installed, missing, ready: !!installed && (!want || installed === want) && !missing.length };
+  };
+  let now = await look();
+  if (now.ready && !repair) return false;
+  if (!(await deps.consent(deps.say))) throw new CompileFailure("보드 지원 파일 내려받기를 허락하지 않으셨어요. 쓰려면 'dalgrak-helper compile on'을 실행하고 다시 눌러 주세요.", "consent_denied");
+  return installingTools(deps, async (waited) => {
+    if (waited) { now = await look(); if (now.ready) return true; }
+    const target = want ? `${job.core}@${want}` : job.core;
+    const { installed } = now;
+    const broken = !!installed && (repair || now.missing.length > 0);
+    if (broken) {
+      await deps.say(`보드 지원 파일(${job.core} ${installed})이 덜 깔려 있어서 다시 설치해요. 코드 문제가 아니에요.`);
+      // 이 앱 전용 폴더다. 내려받아 둔 파일(staging)은 남겨서, 다시 받지 않아도 되는 것은 받지 않는다
+      try { await deps.rm(join(deps.arduinoDir, "data", "packages", job.core.split(":")[0])); }
+      catch (error) { throw new CompileFailure(`덜 깔린 보드 지원 파일을 지우지 못했어요(${error?.code ?? "사용 중"}). 연결 앱을 껐다 켠 뒤 다시 눌러 주세요.`, "core_repair_failed"); }
+    }
+    else if (installed) await deps.say(`이 펌웨어는 보드 지원 파일 ${job.core} ${want} 버전에 맞춰져 있어요. 지금 설치된 것은 ${installed} 버전이라 ${want} 버전으로 바꿔 설치해요(${CORE_SIZE[job.core] ?? "수백 MB, 몇 분"} 걸릴 수 있어요).`);
+    else await deps.say(`보드 지원 파일(${target})이 없어서 처음 한 번 설치해요. 크기가 커요(${CORE_SIZE[job.core] ?? "수백 MB, 몇 분"} 걸려요). 연결 앱 창을 닫지 말고 기다려 주세요.`);
+    const idx = await withHeartbeat(deps, (m) => `보드 목록을 받고 있어요 (${m}분 지남).`, deps.run(cli, ["core", "update-index", ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.updateIndex }));
+    if (idx.code !== 0) throw new CompileFailure(`보드 목록을 받지 못했어요: ${tail(idx)}`, "index_failed");
+    const inst = await withInstallNews(deps, job.core, deps.run(cli, ["core", "install", target, ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.coreInstall }));
+    if (inst.code !== 0) throw new CompileFailure(inst.timedOut ? "보드 지원 파일 설치가 너무 오래 걸려 멈췄어요. 인터넷 연결을 확인하고 다시 눌러 주세요." : `보드 지원 파일을 설치하지 못했어요: ${tail(inst)}`, "core_install_failed");
+    const left = want ? (await deps.missingCore?.(job.core, want)) ?? [] : [];
+    if (left.length) throw new CompileFailure(`보드 지원 파일을 설치했는데 일부 파일이 없어요(${left.slice(0, 3).join(", ")}). 코드 문제가 아니에요. 백신이 파일을 지웠는지, 저장 공간이 5GB 넘게 남았는지 확인하고 다시 눌러 주세요.`, "core_incomplete");
+    await deps.say("보드 지원 파일을 설치했어요. 다음부터는 바로 컴파일해요.");
+    return true;
+  });
+}
+
+/** 다시 설치는 연결 앱이 켜져 있는 동안 한 번만 한다(1GB가 넘는 일을 되풀이하지 않게) */
+const repaired = new Set();
+export const resetRepairs = () => repaired.clear();
+
+/**
+ * 코어를 갖추고 컴파일한다. 화면의 올리기와 AI의 작업대가 함께 쓰는 하나뿐인 길이다.
+ * compile({ fresh }) → runCommand 결과. fresh면 남아 있던 빌드 폴더를 비우고 만든다.
+ * 코어 쪽 파일을 못 찾았다는 오류면 한 번 비우고, 그래도 같으면 코어를 다시 설치해 한 번 더 한다.
+ * 돌려주는 것: 결과 + coreHeader(끝내 못 찾은 코어 파일의 이름, 없으면 null)
+ */
+export async function compileWithCore(cli, job, deps, compile, { keepsBuild = false } = {}) {
+  await ensureCore(cli, job, deps);
+  const attempt = async (fresh) => {
+    const r = await usingTools(deps, () => compile({ fresh }));
+    return { ...r, coreHeader: job.core === "esp32:esp32" && r.code !== 0 && !r.timedOut ? missingCoreHeader(`${r.stdout}\n${r.stderr}`) : null };
+  };
+  let r = await attempt(false);
+  if (r.coreHeader && keepsBuild) { await deps.say("남아 있던 빌드 파일을 비우고 다시 컴파일해요."); r = await attempt(true); }
+  if (r.coreHeader && !repaired.has(deps.arduinoDir)) {
+    repaired.add(deps.arduinoDir);
+    await ensureCore(cli, job, deps, { repair: true });
+    r = await attempt(true);
+  }
+  return r;
+}
+/** 다시 설치해도 코어의 파일을 못 찾을 때 사람에게 하는 말 */
+export const coreHeaderText = (header) => `보드 지원 파일 쪽에서 ${header}를 찾지 못했어요. 코드 문제가 아니에요. 연결 앱을 껐다 켜고 다시 눌러 주세요. 또 그러면 백신이 연결 앱 폴더의 파일을 지우는지 확인해 주세요.`;
 
 // ─── 결과 파일 ──────────────────────────────────────────────────────
 
@@ -323,7 +398,6 @@ export async function compileOne(rawJob, deps) {
     if (deps.disabled?.()) throw new CompileFailure("이 컴퓨터의 연결 앱에서 펌웨어 만들기를 꺼 두셨어요. 켜려면 연결 앱 창에서 'dalgrak-helper compile on'을 실행해 주세요.", "disabled");
     const job = validateJob(rawJob);
     const cli = await ensureArduinoCli(deps);
-    await ensureCore(cli, job, deps);
     await deps.say("펌웨어를 보드가 알아듣는 파일로 바꾸고 있어요(컴파일). 처음에는 몇 분 걸릴 수 있어요.");
     work = await deps.mkdtemp();
     const sketchDir = join(work, job.sketchName);
@@ -336,9 +410,10 @@ export async function compileOne(rawJob, deps) {
     const out = join(work, "out");
     const build = join(work, "build");
     // 라이브러리는 자동으로 설치하지 않는다(이름이 같은 다른 라이브러리를 잘못 받을 수 있어서). 없으면 오류를 그대로 돌려준다.
-    const r = await withHeartbeat(deps, (m) => `컴파일하고 있어요 (${m}분 지남).`, deps.run(cli, ["compile", `--fqbn=${job.fqbn}`, "--build-path", build, "--output-dir", out, ...urlArgs(job.coreUrl), ...base(deps), sketchDir], { timeoutMs: TIMEOUTS.compile, cwd: work }));
+    const r = await compileWithCore(cli, job, deps, () => withHeartbeat(deps, (m) => `컴파일하고 있어요 (${m}분 지남).`, deps.run(cli, ["compile", `--fqbn=${job.fqbn}`, "--build-path", build, "--output-dir", out, ...urlArgs(job.coreUrl), ...base(deps), sketchDir], { timeoutMs: TIMEOUTS.compile, cwd: work })));
     const log = clip(`${r.stdout}\n${r.stderr}`.trim());
     if (r.timedOut) return { ok: false, log: clip(`error: 컴파일이 ${TIMEOUTS.compile / 60_000}분을 넘겨 멈췄어요.\n${log}`), images: [] };
+    if (r.coreHeader) return { ok: false, log: clip(`error: ${coreHeaderText(r.coreHeader)}\n${log}`), images: [] };
     if (r.code !== 0) return { ok: false, log, images: [] };
     const bootApp0 = ESP_CHIPS.has(job.chip) ? await findBootApp0(deps, build, job.core) : null;
     if (ESP_CHIPS.has(job.chip) && !bootApp0) await deps.say("boot_app0.bin을 찾지 못해 빼고 올려요. 처음 올리는 보드면 괜찮아요.");
@@ -369,13 +444,19 @@ const sleep = (ms, signal) => new Promise((resolve) => { const t = setTimeout(re
  */
 export async function compileLoop(api, deps, { signal, log = () => {}, backoffMs = 1000 } = {}) {
   let failures = 0;
+  let named = true; // 이름표를 서버가 거절하면(옛 서버로 돌아감) 그 뒤로는 싣지 않는다
   while (!signal?.aborted) {
     let job = null;
     try {
-      const response = await api.post("/api/helper/compile/next", { wait: true, arduinoCli: deps.exists(join(deps.arduinoDir, `arduino-cli-${ARDUINO_CLI_VERSION}`, arduinoCliAsset(deps.platform, deps.arch).binary)) ? ARDUINO_CLI_VERSION : null }, { signal });
+      // 이름표(device): 두 대가 켜져 있으면 서버가 맡은 컴퓨터에만 일을 준다. 서버가 받을 줄 알 때만 싣는다
+      const device = named && session.features.includes("compile_device") ? session.device : null;
+      const response = await api.post("/api/helper/compile/next", { ...(device ? { device } : {}), wait: true, arduinoCli: deps.exists(join(deps.arduinoDir, `arduino-cli-${ARDUINO_CLI_VERSION}`, arduinoCliAsset(deps.platform, deps.arch).binary)) ? ARDUINO_CLI_VERSION : null }, { signal });
       if (response.status === 404) { log("이 달그락 대장간 서버는 아직 펌웨어 만들기를 지원하지 않아요. 대화는 그대로 돼요."); return; }
+      if (response.status === 400 && device) { named = false; continue; }
       if (!response.ok) throw new Error(`compile/next ${response.status}`);
-      job = (await response.json())?.job ?? null;
+      const answer = await response.json();
+      yieldPort(answer?.portBusyMs ?? 0); // 화면이 보드를 쓰려고 한다: 작업대가 쥔 포트를 놓는다
+      job = answer?.job ?? null;
       failures = 0;
     } catch (error) {
       if (signal?.aborted) return;
@@ -466,6 +547,16 @@ export function extractCommand(archive, dir, { zip = false, platform = process.p
   return { cmd: "tar", args: [zip ? "-xf" : "-xzf", archive, "-C", dir] };
 }
 
+async function folderBytes(dir) {
+  let sum = 0;
+  for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) sum += await folderBytes(p);
+    else sum += (await stat(p).catch(() => ({ size: 0 }))).size;
+  }
+  return sum;
+}
+
 /** 앱이 실제로 쓰는 deps. arduinoDir: 이 앱 전용 폴더(도구·코어·설정) */
 export function realDeps({ arduinoDir, consent, log = () => {} }) {
   const env = { ...process.env, ARDUINO_UPDATER_ENABLE_NOTIFICATION: "false" };
@@ -487,8 +578,15 @@ export function realDeps({ arduinoDir, consent, log = () => {} }) {
       if (r.code !== 0) throw new CompileFailure(`내려받은 파일을 풀지 못했어요: ${tail(r)}`, "extract_failed");
     },
     exists: (p) => existsSync(p),
+    readText: (p) => readFile(p, "utf8").catch(() => null),
+    // 설치는 한 번에 하나만(다른 창의 연결 앱까지), 설치된 것은 파일이 다 있는지 본다 (toolbox.mjs)
+    lockFile: () => lockFile(arduinoDir, { say: async (text) => log(text) }),
+    missingCore: (core, version) => missingCoreFiles({ arduinoDir, exists: existsSync, listDir: (p) => readdir(p) }, core, version),
+    stagedBytes: () => folderBytes(join(arduinoDir, "staging")),
+    // 작업대의 빌드 자리. 짧고 영문인 경로여야 한다: 윈도의 컴파일러는 260자가 넘거나 한글이 든 경로에서 파일을 못 찾곤 한다
+    buildRoot: join(arduinoDir, "b"),
     mkdir: (p) => mkdir(p, { recursive: true, mode: 0o700 }).then(() => {}),
-    rm: (p) => rm(p, { recursive: true, force: true }),
+    rm: (p) => rm(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }),
     rename: (a, b) => rename(a, b),
     chmod: (p, mode) => (process.platform === "win32" ? Promise.resolve() : chmod(p, mode)),
     mkdtemp: () => mkdtemp(join(tmpdir(), "dalgrak-compile-")),

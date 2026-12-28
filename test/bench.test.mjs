@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -55,8 +55,11 @@ test("컴파일: 스케치는 이 앱의 arduino-cli로, 보드 이름은 설계
   assert.equal(done.ok, true); assert.match(done.text, /컴파일됐어요 \(arduino-cli, esp32:esp32:esp32, firmware\/esp32_devkit_v1\)/);
   const compile = w.calls.find((c) => c[1] === "compile");
   assert.equal(compile[0], CLI);
-  assert.ok(compile.includes("--fqbn=esp32:esp32:esp32") && compile.includes(full) && compile.includes("--config-file"));
-  assert.equal(compile[compile.indexOf("--build-path") + 1], join(w.dir, ".dalgrak", "build", "firmware_esp32_devkit_v1"));
+  assert.ok(compile.includes("--fqbn=esp32:esp32:esp32") && compile.includes("--config-file"));
+  // 작업 폴더(길고 한글이 든 이름)가 아니라 짧은 자리에 옮겨 만든다: 윈도의 컴파일러가 긴 경로에서 파일을 못 찾는다
+  const made = compile.at(-2);
+  assert.ok(!compile.includes(full) && made.endsWith("/esp32_devkit_v1") && readFileSync(join(made, "esp32_devkit_v1.ino"), "utf8") === readFileSync(join(full, "esp32_devkit_v1.ino"), "utf8"));
+  assert.match(compile[compile.indexOf("--build-path") + 1].slice(w.dir.length), /^\/\.dalgrak\/b\/[0-9a-f]{8}\/out$/);
   assert.ok(compile.includes("--additional-urls"), "ESP32 보드 목록 주소는 허용 목록의 것");
   assert.deepEqual(w.activity.ops, [{ op: "bench_compile", ok: true, summary: "컴파일: arduino-cli compile --fqbn=esp32:esp32:esp32 firmware/esp32_devkit_v1" }]);
   // sketch.yaml이 있으면 그 값을 먼저 쓴다
@@ -124,7 +127,8 @@ test("올리기: 사람이 허락해야 하고, 컴파일 → 포트 찾기 → 
   assert.deepEqual(order, ["compile", "board", "upload"]);
   const upload = w.calls.find((c) => c[1] === "upload");
   assert.deepEqual(upload.slice(2, 5), ["-p", "/dev/ttyUSB0", "--fqbn=esp32:esp32:esp32"]);
-  assert.equal(upload[upload.indexOf("--input-dir") + 1], join(w.dir, ".dalgrak", "build", "firmware_esp32_devkit_v1"));
+  const built = w.calls.find((c) => c[1] === "compile");
+  assert.equal(upload[upload.indexOf("--input-dir") + 1], built[built.indexOf("--build-path") + 1], "컴파일한 그 폴더를 올린다");
   assert.deepEqual(w.tools, [["record_firmware_flash", { projectId: "p-bench", version: "0.3.1", ok: true, note: "연결 앱이 이 컴퓨터에서 올렸어요 (arduino-cli upload -p /dev/ttyUSB0 --fqbn esp32:esp32:esp32)" }]]);
   assert.equal(firmwareVersion(join(w.dir, "firmware", "esp32_devkit_v1")), "0.3.1");
   assert.equal(w.activity.ops.at(-1).ok, true); assert.match(w.activity.ops.at(-1).summary, /보드에 올림: arduino-cli upload -p \/dev\/ttyUSB0/);
