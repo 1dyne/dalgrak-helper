@@ -99,8 +99,8 @@ try {
   Invoke-Helper $node $app install-shortcut
   if ($script:helperCode -ne 0) { Write-Host "바로가기는 만들지 못했어요. 달그락 화면의 '켜기'로 켜 주세요." }
   # 함께 켜기를 이미 골라 둔 컴퓨터면 새 버전에 맞게 파일만 다시 써요. 고르지 않았으면 켜지 않아요.
-  $startup = Join-Path ([Environment]::GetFolderPath("Startup")) "달그락 연결 앱.bat"
-  if ($env:DALGRAK_AUTOSTART -eq "1" -or (Test-Path $startup)) { Invoke-Helper $node $app autostart on }
+  $startup = [Environment]::GetFolderPath("Startup")
+  if ($env:DALGRAK_AUTOSTART -eq "1" -or ($startup -and (Test-Path (Join-Path $startup "달그락 연결 앱.bat")))) { Invoke-Helper $node $app autostart on }
 }
 catch {
   Write-Host ""
