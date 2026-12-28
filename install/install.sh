@@ -6,9 +6,10 @@
 # 하는 일 (관리자 권한을 쓰지 않고, 내 홈 폴더의 ~/.dalgrak-helper 안에만 둬요):
 #   1. Node.js 20 이상이 없으면 nodejs.org에서 받아 ~/.dalgrak-helper/node 에 풀어요 (받은 파일의 SHA-256을 확인해요).
 #   2. 연결 앱을 GitHub에서 받아 ~/.dalgrak-helper/app 에 풀어요. 다시 실행하면 최신으로 바뀌어요.
-#   3. 바탕화면에 "달그락 연결 앱" 바로가기를 만들어요. 다음부터는 그것을 두 번 누르면 돼요.
-#   4. 연결 앱을 켜요.
-# 지우려면 ~/.dalgrak-helper 폴더와 바탕화면 바로가기를 지우면 돼요.
+#   3. 바탕화면에 "달그락 연결 앱" 바로가기를 만들어요 (지금 상태를 보는 창이에요).
+#   4. Claude Code가 없으면 공식 설치 스크립트(claude.ai/install.sh)로 받아요. 건너뛰려면 DALGRAK_SKIP_CLAUDE=1
+#   5. 컴퓨터를 켤 때 창 없이 함께 켜지게 하고, 지금도 뒤에서 켜요. 이 창은 닫아도 돼요. 예전처럼 창으로 켜려면 DALGRAK_NO_AUTOSTART=1
+# 지우려면 ~/.dalgrak-helper 안의 "달그락 지우기"를 두 번 누르거나, dalgrak-helper uninstall 을 실행해요.
 set -euo pipefail
 
 REPO="${DALGRAK_HELPER_REPO:-1dyne/dalgrak-helper}"
@@ -33,7 +34,7 @@ elif [ "${DALGRAK_OWN_NODE:-}" != "1" ] && command -v node >/dev/null 2>&1 && no
 else
   case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) fail "이 컴퓨터 종류($(uname -s))는 아직 지원하지 않아요." ;; esac
   case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) fail "이 컴퓨터의 칩($(uname -m))은 아직 지원하지 않아요." ;; esac
-  say "1/4 Node.js를 받고 있어요 (이 폴더 안에만 둬요: $ROOT/node)"
+  say "1/5 Node.js를 받고 있어요 (이 폴더 안에만 둬요: $ROOT/node)"
   base="https://nodejs.org/dist/$NODE_LINE"
   curl -fsSL "$base/SHASUMS256.txt" -o "$TMP/sums.txt" || fail "nodejs.org에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."
   line="$(grep -E " node-v[0-9.]+-$os-$arch\.tar\.gz\$" "$TMP/sums.txt" | head -n 1)"
@@ -47,23 +48,42 @@ else
   NODE="$ROOT/node/bin/node"
   node_ok "$NODE" || fail "받은 Node.js가 실행되지 않아요."
 fi
-say "1/4 Node.js 준비됐어요 ($("$NODE" -v))"
+say "1/5 Node.js 준비됐어요 ($("$NODE" -v))"
 
 # 2. 연결 앱
-say "2/4 달그락 연결 앱을 받고 있어요"
+say "2/5 달그락 연결 앱을 받고 있어요"
 curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" -o "$TMP/app.tar.gz" || fail "연결 앱을 내려받지 못했어요. 인터넷 연결을 확인해 주세요."
 mkdir -p "$TMP/app" && tar -xzf "$TMP/app.tar.gz" -C "$TMP/app" --strip-components 1
 [ -f "$TMP/app/bin/dalgrak-helper.mjs" ] || fail "받은 연결 앱이 온전하지 않아요."
 rm -rf "$ROOT/app" && mv "$TMP/app" "$ROOT/app"
 APP="$ROOT/app/bin/dalgrak-helper.mjs"
+# 어디서 받았는지 적어 둬요. 새 버전이 나오면 연결 앱이 같은 곳에서 스스로 받아요.
+"$NODE" "$APP" note-install "$REPO" "$REF" || true
 
 # 3. 바탕화면 바로가기 (못 만들어도 설치는 계속해요)
-say "3/4 바탕화면에 바로가기를 만들어요"
+say "3/5 바탕화면에 바로가기를 만들어요"
 "$NODE" "$APP" install-shortcut || say "바로가기는 만들지 못했어요. 다음에는 이 한 줄을 다시 붙여넣어 켜 주세요."
 
 if [ "${DALGRAK_INSTALL_ONLY:-}" = "1" ]; then say "설치만 하고 마쳤어요."; exit 0; fi
 
-# 4. 켜기. 한 줄 설치는 글이 파이프로 들어와서, 키보드 입력은 터미널에서 직접 받아요.
-say "4/4 연결 앱을 켜요. 브라우저가 열리면 로그인해 주세요. 이 창은 닫지 말고 켜 두세요."
+# 4. Claude Code (내 Claude 구독으로 답하는 프로그램). 있으면 그대로 쓰고, 없으면 공식 설치 스크립트로 받아요.
+if command -v claude >/dev/null 2>&1 || [ -x "$HOME/.local/bin/claude" ] || [ -x "$HOME/.claude/local/claude" ]; then
+  say "4/5 Claude Code가 이미 있어요"
+elif [ "${DALGRAK_SKIP_CLAUDE:-}" = "1" ]; then
+  say "4/5 Claude Code 설치는 건너뛰어요"
+else
+  say "4/5 Claude Code를 받고 있어요 (claude.ai 공식 설치)"
+  if curl -fsSL https://claude.ai/install.sh -o "$TMP/claude-install.sh" && bash "$TMP/claude-install.sh" >/dev/null 2>&1; then say "4/5 Claude Code 준비됐어요"
+  else say "Claude Code는 받지 못했어요. 나중에 달그락 화면의 안내를 따라 주세요. 설치는 계속해요."; fi
+fi
+
+# 5. 켜기. 컴퓨터를 켤 때 함께 켜지게 하고 지금도 뒤에서 켜요. 안 되면 예전처럼 이 창에서 켜요.
+if [ "${DALGRAK_NO_AUTOSTART:-}" != "1" ] && "$NODE" "$APP" autostart on; then
+  say ""
+  say "5/5 다 됐어요. 연결 앱이 뒤에서 켜졌어요."
+  say "브라우저에 달그락 화면이 열리면 '연결 허용'을 눌러 주세요. 이 창은 닫아도 돼요."
+  exit 0
+fi
+say "5/5 연결 앱을 켜요. 브라우저가 열리면 로그인해 주세요. 이 창은 닫지 말고 켜 두세요."
 say ""
 if [ -r /dev/tty ]; then exec "$NODE" "$APP" </dev/tty; else exec "$NODE" "$APP"; fi

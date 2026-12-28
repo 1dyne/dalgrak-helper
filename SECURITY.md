@@ -39,7 +39,17 @@
 - `~/Dalgrak/<프로젝트>/`: 코드 작업의 작업 폴더. 내 파일이며, 이 앱이 지우지 않습니다.
 - Claude Code와 Codex는 자기 폴더(`~/.claude/`, `~/.codex/`)에 대화 기록을 둡니다. 이 앱이 관리하지 않습니다.
 
-지우기: `dalgrak-helper logout` (서버 쪽 증표도 함께 끊습니다). 그 뒤 위 폴더를 지워도 됩니다.
+- `run.json`, `status.json`, `helper.log`, `inflight.json`: 뒤에서 돌 때 남기는 것. 켜져 있는 프로세스 번호, 지금 상태, 기록(1MB에서 잘라 냅니다), 답하던 일의 번호(말의 내용은 없습니다).
+- 함께 켜기 파일: macOS `~/Library/LaunchAgents/app.dalgrak.helper.plist`, Windows 시작프로그램 폴더의 `dalgrak-helper.bat`, Linux `~/.config/autostart/dalgrak-helper.desktop`.
+- 한 줄 설치로 깔았다면 설치 폴더(`~/.dalgrak-helper`, Windows는 `%LOCALAPPDATA%\dalgrak-helper`)에 Node.js와 이 앱, 어디서 받았는지 적은 `install.json`.
+
+지우기: `dalgrak-helper uninstall`이 함께 켜기, 바로가기, 로그인 증표, 위 폴더와 설치 폴더를 지웁니다(서버 쪽 증표도 끊습니다). 작업 폴더(`~/Dalgrak`)는 남깁니다. 로그인만 끊으려면 `dalgrak-helper logout`.
+
+## 뒤에서 돌 때의 허락과 스스로 바꾸기
+
+- **허락은 이 컴퓨터의 창에서만.** 창 없이 돌 때는 운영체제의 대화 상자(macOS `osascript`, Windows PowerShell)로 묻습니다. 물을 글은 명령 문자열에 끼워 넣지 않고 인자·환경 변수로만 넘깁니다. 첫 단추이자 기본 단추는 항상 거절이고, 창을 닫거나 띄우지 못하면 거절입니다. 웹 화면이나 서버는 허락을 대신할 수 없습니다.
+- **스스로 새 버전으로 바꾸기**는 한 줄 설치로 깐 경우에만 합니다. `install.json`에 적힌 GitHub 저장소·가지의 `package.json` 버전이 지금보다 높을 때만 꾸러미를 받아, 새 코드가 켜지는지 한 번 돌려 본 뒤 바꿉니다. 서명 확인은 아직 없습니다. 곧, **그 저장소에 올라온 코드가 자동으로 내 컴퓨터에서 실행됩니다.** 원하지 않으면 `dalgrak-helper update off`.
+- 설치 스크립트는 Claude Code가 없으면 Anthropic의 공식 설치 스크립트를 받아 실행합니다(`DALGRAK_SKIP_CLAUDE=1`로 건너뜁니다).
 
 ## 펌웨어 만들기 (arduino-cli)
 

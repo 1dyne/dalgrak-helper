@@ -3,7 +3,8 @@ import { buildInstructions, friendly, listModels, nowText, runTurn, TurnError } 
 import { OPEN_TOOL } from "./bench.mjs";
 import * as dalgrak from "./dalgrak.mjs";
 import * as openai from "./openai-auth.mjs";
-import { read, write } from "./store.mjs";
+import { read, remove, write } from "./store.mjs";
+import { checkHealth } from "./health.mjs";
 import { runCodexTurn } from "./codex.mjs";
 import { CLAUDE_MODELS, claudeAvailable, isClaudeModel, rememberAnswer, runClaudeTurn, TALK_RULE } from "./claude-code.mjs";
 import { codingSetting, setCoding } from "./approvals.mjs";
@@ -77,6 +78,7 @@ async function openFolder({ open, args, job, log, onStatus, signal }) {
  */
 export async function answer({ job, context, version, onDelta, onStatus, onActivity = () => {}, onApproval = () => {}, log = () => {}, which = engine(), codexTurn = runCodexTurn, responsesTurn = runTurn, claudeTurn = runClaudeTurn, open = openCoding, benchBin, signal }) {
   const model = context.models.some((m) => m.slug === job.model) ? job.model : context.model;
+  if (!model) throw new TurnError("no_models", "그 컴퓨터에 답할 AI가 아직 없어요. Claude에 로그인하거나 ChatGPT를 연결해 주세요.");
   const instructions = buildInstructions({ serverInstructions: context.serverInstructions, guide: context.guide, job });
   const claude = isClaudeModel(model);
   // PDF는 Claude Code 방식만 읽는다. 다른 방식에서는 말없이 버리지 않고, 못 읽었다고 AI에게 알려 사용자에게 전하게 한다.
@@ -152,13 +154,36 @@ async function talk({ claude, job, instructions, context, claudeTurn, claudeBase
 
 export const setModel = (slug) => write("settings.json", { ...(read("settings.json") ?? {}), model: slug });
 
-async function report(jobId, events) {
-  if (!events.length) return;
-  // 답의 끝(done)이 전달되지 않으면 화면이 계속 기다린다. 몇 번 더 보낸다.
-  for (let attempt = 0; attempt < 4; attempt++) {
-    try { const response = await dalgrak.call(`/api/helper/jobs/${jobId}`, { events }); if (response.ok || response.status === 404 || response.status === 400) return; } catch { /* 다시 */ }
-    await sleep(500 * 2 ** attempt);
+// 답을 올리다 인터넷이 끊기면 버리지 않고 다시 보낸다. 서버는 소식이 15분 끊기면 그 턴을 닫으므로 그 안에서만 애쓴다.
+// 잠깐 끊겼다 이어지면(와이파이 바뀜, 잠자기에서 깨어남) 그동안의 글과 답의 끝이 그대로 화면에 간다.
+export const REPORT_GIVE_UP_MS = 12 * 60_000;
+export async function report(jobId, events, { call = dalgrak.call, giveUpMs = REPORT_GIVE_UP_MS, baseMs = 500, now = () => Date.now(), wait = sleep } = {}) {
+  if (!events.length) return true;
+  const started = now();
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await call(`/api/helper/jobs/${jobId}`, { events });
+      // 404·400: 서버가 그 일을 모르거나(다시 켜짐) 받지 않는다. 다시 보내도 같다.
+      if (response.ok || response.status === 404 || response.status === 400) return response.ok;
+    } catch (error) { if (error?.code === "signed_out") return false; }
+    if (now() - started >= giveUpMs) return false;
+    await wait(Math.min(15_000, baseMs * 2 ** Math.min(attempt, 5)));
   }
+}
+
+// 맡은 일들을 적어 둔다. 답하다가 연결 앱이 꺼지면(컴퓨터가 꺼짐, 새 버전으로 바뀜) 다시 켜졌을 때 서버에 "그 일은 끊겼어요"를 알려,
+// 화면이 15분을 기다리지 않고 바로 "다시 보내기"를 보이게 한다. 적는 것은 일의 번호뿐이다(말의 내용은 적지 않는다).
+const INFLIGHT_FILE = "inflight.json";
+export const noteInflight = (ids) => { try { const list = [ids].flat().filter(Boolean); if (list.length) write(INFLIGHT_FILE, { id: list[0], ids: list, at: new Date().toISOString() }); else remove(INFLIGHT_FILE); } catch { /* 적지 못해도 일은 한다 */ } };
+export async function closeInterrupted({ send = report, readImpl = () => read(INFLIGHT_FILE), log = () => {} } = {}) {
+  const left = readImpl();
+  const ids = [...new Set([left?.id, ...(Array.isArray(left?.ids) ? left.ids : [])])].filter((id) => typeof id === "string" && /^[0-9a-f-]{8,64}$/i.test(id)).slice(0, 12);
+  if (!ids.length) return false;
+  noteInflight(null);
+  if (Date.now() - new Date(left.at ?? 0).getTime() > 75 * 60_000) return false;
+  log("지난번에 답하다 꺼진 일이 있어, 화면에 알렸어요.");
+  for (const id of ids) await send(id, [{ type: "error", code: "helper_restarted", message: "답하는 중에 연결 앱이 다시 켜졌어요. 한 번 더 보내 주세요." }], { giveUpMs: 20_000 });
+  return true;
 }
 
 /** 서버가 받는다고 알려 준 기능인가 (일의 features). 옛 서버는 모르는 사건을 400으로 거절한다 */
@@ -202,10 +227,12 @@ export async function handle(job, context, log, { answerImpl = answer, send = re
     }));
     push({ type: "done", text: (text || "답변이 비어 있어요. 다시 말씀해주세요.").slice(0, 20000) });
     log(`답변 완료 (${text.length}자)`);
+    return { ok: true, code: null };
   } catch (error) {
     const code = error?.code ?? "helper_error";
     log(`답변 실패: ${code}`);
     push({ type: "error", code: String(code).slice(0, 80), message: friendly(code, error instanceof TurnError ? error.message : undefined).slice(0, 500) });
+    return { ok: false, code: String(code) };
   } finally {
     clearInterval(timer);
     await flush();
@@ -229,7 +256,7 @@ export const codingState = (setting = codingSetting()) => (setting === "on" || s
 const OS_NAME = { win32: "Windows", darwin: "macOS", linux: "Linux" };
 export const newDevice = ({ now = Date.now(), platform = process.platform, arch = process.arch } = {}) => ({ id: randomUUID(), startedAt: now, label: `${OS_NAME[platform] ?? platform} ${arch}`.slice(0, 60) });
 
-export function helloOf({ context, version, features = [], account = openai.account()?.email, coding = codingSetting(), shape3d = null, device = null, running = [] }) {
+export function helloOf({ context, version, features = [], account = openai.account()?.email, coding = codingSetting(), shape3d = null, device = null, running = [], state = null, home = null }) {
   return {
     model: context.model, version,
     account: account ?? (context.models.some((m) => isClaudeModel(m.slug)) ? "Claude Code" : null),
@@ -239,6 +266,10 @@ export function helloOf({ context, version, features = [], account = openai.acco
     // 여러 일을 함께 할 수 있다: 사람의 말 한 자리는 늘 비워 두고, 뒤에서 하는 일은 여기 적은 수까지. running은 지금 맡고 있는 일들이다
     // (서버가 끊긴 일을 알아본다). 이것도 서버가 받는다고 한 뒤부터만 싣는다.
     ...(Array.isArray(features) && features.includes("lanes") ? { lanes: { background: BACKGROUND_LANES, running: running.slice(0, 12) } } : {}),
+    // 연결 앱의 상태 한 가지(health.mjs): ok · login · updating. 화면의 작은 표시가 이것을 읽는다.
+    ...(state && Array.isArray(features) && features.includes("state") ? { state } : {}),
+    // 이 컴퓨터(home.mjs): 여러 대 가운데 고를 수 있게 하는 이름, 함께 켜기와 AI 로그인의 상태.
+    ...(home && Array.isArray(features) && features.includes("home") ? { home } : {}),
     // 그림으로 외형 만들기를 이 컴퓨터에서 할 수 있는지. GPU는 이름과 메모리 크기만 싣는다. 이것도 서버가 받는다고 한 뒤부터만.
     ...(Array.isArray(features) && features.includes("shape3d") && shape3d?.state ? { shape3d: { state: shape3d.state, ...(shape3d.gpu ? { gpu: { name: String(shape3d.gpu.name).slice(0, 80), vramMb: shape3d.gpu.vramMb ?? null } } : {}), ...(shape3d.reason ? { reason: String(shape3d.reason).slice(0, 300) } : {}) } } : {})
   };
@@ -297,11 +328,26 @@ export function createLanes({ background = BACKGROUND_LANES, log = () => {} } = 
     }
   };
 }
-export async function serve({ version, log = console.log, signal, call = dalgrak.call, prepareImpl = prepare, handleImpl = handle, shape3dStatusImpl = shape3dStatus, shape3dImpl = handleShape3d, device = newDevice(), stopMs = STOP_MS }) {
+
+const jitter = (ms) => Math.round(ms * (0.8 + Math.random() * 0.4));
+/** 서버에 닿지 않을 때 다음 시도까지 기다릴 시간: 2초에서 시작해 30초까지 늘린다 */
+export const retryDelay = (failures) => Math.min(30_000, 1000 * 2 ** Math.min(failures, 5));
+
+/**
+ * @param {object} options
+ * @param {() => { state: "ok"|"login", what?: string }} [options.healthImpl] 지금 답할 수 있는가(health.mjs)
+ * @param {(() => Promise<{ updated?: string, available?: string } | null>) | null} [options.updater] 한가할 때 새 버전을 본다(update.mjs)
+ * @param {(link: "connected"|"reconnecting", state: string) => void} [options.onLink] 서버와의 연결이 바뀔 때
+ * @param {(health: object) => void} [options.onNeedLogin] AI 로그인이 필요해졌을 때(한 번)
+ * @param {(() => object|null)} [options.homeImpl] 이 컴퓨터의 이름과 상태(home.mjs의 homeOf)
+ * @param {((wish: { id: string, kind: string }) => Promise<void>|void) | null} [options.onWish] 사람이 달그락 화면에서 누른 부탁(함께 켜기, 로그인, 코딩 권한, 끄기)
+ * @param {() => boolean} [options.busyImpl] 대화 말고 다른 일(펌웨어 만들기)을 하는 중인가. 그동안에는 새 버전으로 바꾸지 않는다
+ */
+export async function serve({ version, log = console.log, signal, call = dalgrak.call, prepareImpl = prepare, handleImpl = handle, shape3dStatusImpl = shape3dStatus, shape3dImpl = handleShape3d, device = newDevice(), stopMs = STOP_MS, healthImpl = checkHealth, updater = null, onLink = () => {}, onNeedLogin = () => {}, closeInterruptedImpl = closeInterrupted, homeImpl = () => null, onWish = null, busyImpl = () => false, wait = sleep }) {
   let context = await prepareImpl(version);
   let preparedAt = Date.now();
-  log(`준비됐어요. 모델: ${context.model} · 달그락 도구 ${context.tools.length}개${engine() === "codex" ? " · Codex로 코드·파일 작업" : ""} · 코딩 권한: ${codingSetting() === "on" ? "켜짐" : codingSetting() === "off" ? "꺼짐" : "처음 쓸 때 물어요"}`);
-  log("이 창을 켜 둔 동안 달그락 대장간(어느 기기에서든)에서 대화할 수 있어요.");
+  log(`준비됐어요. 모델: ${context.model ?? "아직 없음"} · 달그락 도구 ${context.tools.length}개${engine() === "codex" ? " · Codex로 코드·파일 작업" : ""} · 코딩 권한: ${codingSetting() === "on" ? "켜짐" : codingSetting() === "off" ? "꺼짐" : "처음 쓸 때 물어요"}`);
+  await closeInterruptedImpl({ log }).catch(() => {});
   let failures = 0;
   let announced = null;
   // 서버가 알려 준 기능. 첫 인사는 옛 모양으로 하고, 응답에서 본 뒤부터 새 항목을 싣는다.
@@ -317,43 +363,96 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
   if (signal?.aborted) quit(); else signal?.addEventListener("abort", quit, { once: true });
   let refreshing = null;
   const refresh = () => (refreshing ??= prepareImpl(version).then((next) => { context = next; preparedAt = Date.now(); }, () => { /* 이전 것을 쓴다 */ }).finally(() => { refreshing = null; }));
+
+  let health = { state: "ok" }; let healthAt = 0;
+  const look = () => {
+    const before = health.state;
+    try { health = healthImpl() ?? { state: "ok" }; } catch { health = { state: "ok" }; }
+    healthAt = Date.now();
+    if (health.state === "login" && before !== "login") { log("AI에 로그인돼 있지 않아요. 로그인하면 바로 이어져요."); try { onNeedLogin(health); } catch { /* 알리지 못해도 계속 */ } }
+    if (health.state === "ok" && before === "login") { log("로그인됐어요."); void refresh(); }
+  };
+  look();
+
+  // 함께 도는 일들의 번호를 적어 둔다(끊기면 다시 켜졌을 때 알린다).
+  const working = (job) => noteInflight([...new Set([...lanes.ids(), job.id])]);
+  const doneWith = (job) => noteInflight(lanes.ids().filter((id) => id !== job.id));
+  const shape3dWork = async (job, workSignal) => { working(job); try { await shape3dImpl(job, { log, signal: workSignal }); } finally { doneWith(job); } };
+  const talkWork = async (job, now, options) => {
+    working(job);
+    let result;
+    try { result = await handleImpl(job, now, log, ...(options ? [options] : [])); }
+    finally { doneWith(job); }
+    // 로그인이 풀려서 실패했으면 상태를 바로 다시 본다(화면의 표시가 "로그인 필요"로 바뀐다).
+    if (result?.code === "claude_signed_out") look();
+  };
+  /** 일 하나를 맡는다. 여러 일을 함께 하기로 한 서버에서는 맡기고 바로 돌아온다: 그래야 펌웨어를 쓰는 동안에도 사람의 말을 받는다 */
+  const take = async (job) => {
+    const together = features.includes("lanes");
+    if (!together) await lanes.settle();
+    // 그림으로 외형 만들기: AI를 거치지 않고 이 컴퓨터의 GPU로 한다(shape3d.mjs). 화면에서 사람이 누른 일만 온다.
+    if (job.kind === "shape3d") {
+      log(`그림으로 외형 만들기 (${job.projectName ?? "프로젝트"})`);
+      if (together) lanes.add(job, () => shape3dWork(job, stop.signal)); else await shape3dWork(job, signal);
+      return;
+    }
+    // 서버의 도구나 규칙이 바뀌었을 수 있으니 가끔 다시 읽는다. 함께 할 때는 답을 기다리게 하지 않고 옆에서 읽는다.
+    if (Date.now() - preparedAt > 30 * 60_000) { if (together) void refresh(); else await refresh(); }
+    log(`${job.background ? `뒤에서 할 일${job.card?.title ? ` 「${job.card.title}」` : ""}` : "새 메시지"} (${job.projectName ?? "새 프로젝트"})`);
+    if (together) { const now = context; lanes.add(job, () => talkWork(job, now, { signal: stop.signal })); }
+    else await talkWork(job, context);
+  };
+  // 사람이 화면에서 누른 부탁. 기다리지 않는다(묻는 동안에도 말에 답한다). 끝나면 상태를 다시 본다.
+  let lastWish = null;
+  const wishFor = (wish) => {
+    if (!onWish || !wish?.id || wish.id === lastWish) return;
+    lastWish = wish.id;
+    void (async () => { try { await onWish(wish); } catch (error) { log(`화면에서 누른 일을 하지 못했어요: ${error?.message ?? error}`); } if (/^login_/.test(wish.kind)) look(); })();
+  };
+
   try {
     while (!signal?.aborted) {
       try {
+        // 로그인이 필요한 동안에는 1분마다 다시 본다. 사람이 로그인하면 저절로 풀린다.
+        if (health.state === "login" && Date.now() - healthAt > 60_000) look();
         const shape3d = features.includes("shape3d") ? await Promise.resolve(shape3dStatusImpl()).catch(() => ({ state: "unknown" })) : null;
-        const hello = { ...helloOf({ context, version, features, shape3d, device, running: lanes.ids() }), ...(greeted ? {} : { wait: false }) };
+        const greeting = (state, now) => helloOf({ context, version, features, shape3d, device, running: now, state, home: features.includes("home") ? homeImpl(health) : null });
+        const hello = { ...greeting(health.state, lanes.ids()), ...(greeted ? {} : { wait: false }) };
+        const told = !!hello.device;
         const response = await call("/api/helper/poll", hello, { timeoutMs: 40_000 });
         if (response.status === 404) throw Object.assign(new Error("이 달그락 대장간 서버는 아직 화면 안 대화를 지원하지 않아요. 서버가 업데이트된 뒤 다시 켜주세요."), { code: "unsupported_server" });
         // 새 항목을 실은 인사를 서버가 거절하면(서버가 옛것으로 돌아감) 다음 인사는 옛 모양으로 한다.
         if (response.status === 400) features = [];
         if (!response.ok) throw new Error(`poll ${response.status}`);
+        if (failures) log("다시 연결됐어요.");
         failures = 0; greeted = true;
-        const { job, account, features: offered, standby } = await response.json();
+        onLink("connected", health.state);
+        const { job, account, features: offered, standby, wish } = await response.json();
         features = Array.isArray(offered) ? offered : [];
         setWebAsk(features.includes("approval_web"));
-        if (!!standby !== waiting) {
+        // 기기 이름표를 싣기 전의 첫 인사에 온 '대기'는 방금 꺼진 내 옛 프로세스 때문일 수 있다. 이름표를 실은 뒤의 답만 믿는다.
+        if (told && !!standby !== waiting) {
           waiting = !!standby;
-          log(waiting ? `같은 계정의 다른 연결 앱${standby.lead ? `(${standby.lead})` : ""}이 더 나중에 켜져서 그쪽이 일을 맡고 있어요. 그쪽이 꺼지면 이 컴퓨터가 이어받아요. 이 컴퓨터로 받으려면 이 창을 닫고 다시 켜 주세요.` : "이제 이 컴퓨터가 일을 맡아요.");
+          log(waiting ? `같은 계정의 다른 연결 앱${standby.lead ? `(${standby.lead})` : ""}이 켜져 있어 그쪽이 일을 맡고 있어요. 달그락 화면에서 이 컴퓨터를 고르거나, 그쪽이 꺼지면 이 컴퓨터가 이어받아요.` : "이제 이 컴퓨터가 일을 맡아요.");
         }
         // 어느 달그락 계정에 붙어 있는지 한 번 알려 준다. 브라우저의 계정과 다르면 화면에는 꺼진 것으로 보인다.
-        if (account && account !== announced) { announced = account; log(`달그락 계정: ${account} · 브라우저에서 다른 계정으로 로그인했다면 화면에 연결이 보이지 않아요. 그때는 이 창을 닫고 'npx github:1dyne/dalgrak-helper logout' 뒤에 다시 켜 주세요.`); }
-        if (!job) continue;
-        // 여러 일을 함께 하기로 한 서버에서는 일을 맡기고 바로 다음 일을 물으러 간다. 그래야 펌웨어를 쓰는 동안에도 사람의 말을 받는다.
-        const together = features.includes("lanes");
-        if (!together) await lanes.settle();
-        // 그림으로 외형 만들기: AI를 거치지 않고 이 컴퓨터의 GPU로 한다(shape3d.mjs). 화면에서 사람이 누른 일만 온다.
-        if (job.kind === "shape3d") {
-          log(`그림으로 외형 만들기 (${job.projectName ?? "프로젝트"})`);
-          if (together) lanes.add(job, () => shape3dImpl(job, { log, signal: stop.signal })); else await shape3dImpl(job, { log, signal });
-          continue;
+        if (account && account !== announced) { announced = account; log(`달그락 계정: ${account} · 브라우저에서 다른 계정으로 로그인했다면 화면에 연결이 보이지 않아요. 그때는 'dalgrak-helper logout' 뒤에 다시 켜 주세요.`); }
+        wishFor(wish);
+        if (job) { await take(job); continue; }
+        // 한가할 때만 새 버전을 본다: 맡은 일이 하나도 없고, 펌웨어를 만드는 중도 아닐 때. 바꿨으면 화면에 "업데이트 중"을 알리고 다시 켠다.
+        const news = updater && !lanes.size() && !busyImpl() ? await updater().catch(() => null) : null;
+        if (news?.available) log(`새 버전(${news.available})이 있어요. 달그락 화면의 '다시 설치'로 받을 수 있어요.`);
+        if (news?.updated) {
+          log(`새 버전(${news.updated})으로 바꿨어요. 다시 켜요.`);
+          // 마지막 인사: 화면에 "업데이트 중"으로 보이게 한다. 그사이 일이 왔으면 그 일은 하고 나서 다시 켠다.
+          const bye = await call("/api/helper/poll", { ...greeting("updating", []), wait: false }, { timeoutMs: 15_000 }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+          if (bye?.job) { await take(bye.job); await lanes.settle(); }
+          while (busyImpl() && !signal?.aborted) await wait(1000);
+          throw Object.assign(new Error("restart"), { code: "restart" });
         }
-        // 서버의 도구나 규칙이 바뀌었을 수 있으니 가끔 다시 읽는다. 함께 할 때는 답을 기다리게 하지 않고 옆에서 읽는다.
-        if (Date.now() - preparedAt > 30 * 60_000) { if (together) void refresh(); else await refresh(); }
-        log(`${job.background ? `뒤에서 할 일${job.card?.title ? ` 「${job.card.title}」` : ""}` : "새 메시지"} (${job.projectName ?? "새 프로젝트"})`);
-        if (together) { const now = context; lanes.add(job, () => handleImpl(job, now, log, { signal: stop.signal })); }
-        else await handleImpl(job, context, log);
       } catch (error) {
         if (signal?.aborted) break;
+        if (error?.code === "restart") throw error;
         if (error?.code === "unsupported_server") { log(error.message); throw error; }
         if (error?.code === "signed_out") {
           // 도구 연결은 되는데 여기서만 거절되면, 로그인이 아니라 서버가 아직 이 기능을 모르는 것이다.
@@ -362,7 +461,9 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
           log(message); throw Object.assign(new Error(message), { code: toolsStillWork ? "unsupported_server" : "signed_out" });
         }
         failures++;
-        await sleep(Math.min(30_000, 1000 * 2 ** Math.min(failures, 5)));
+        if (failures === 1) log("달그락 대장간에 닿지 않아요. 다시 연결하고 있어요.");
+        onLink("reconnecting", health.state);
+        await wait(jitter(retryDelay(failures)));
       }
     }
   } finally {
