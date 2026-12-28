@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { askYesNo, interactive } from "./approvals.mjs";
+import { canAskPerson, confirmPerson } from "./approvals.mjs";
+import { webAskOn } from "./web-ask.mjs";
 import * as dalgrak from "./dalgrak.mjs";
 import { configDir, read, write } from "./store.mjs";
 import { compileLoop, makeConsent, realDeps } from "./compile.mjs";
@@ -22,7 +23,7 @@ const api = {
 /** 이 앱의 진짜 컴파일 부품: 도구 내려받기 동의(처음 한 번 묻고 기억), 이 앱 전용 arduino 폴더. 코드 작업의 bench도 같은 것을 쓴다 */
 export function compileDeps({ log = () => {} } = {}) {
   // 터미널 질문은 approvals.mjs의 한 줄 서기를 쓴다(코딩 확인과 겹쳐 묻지 않게).
-  const consent = makeConsent({ read: compileSetting, write: setCompile, ask: askYesNo, interactive });
+  const consent = makeConsent({ read: compileSetting, write: setCompile, interactive: canAskPerson, web: webAskOn, ask: (question) => confirmPerson(question, { kind: "library", label: "펌웨어 만들기 도구 내려받기", detail: "Arduino 공식 도구(약 20MB)와 보드 지원 파일(ESP32는 1GB 넘게)을 이 앱의 폴더에만 받아요. 처음 한 번만 물어요." }) });
   return { ...realDeps({ arduinoDir: arduinoDir(), consent, log }), disabled: () => compileSetting() === "off" };
 }
 

@@ -1,4 +1,4 @@
-import { CODING_OFF_NOTE, interactive, makeCodingConsent } from "./approvals.mjs";
+import { CODING_OFF_NOTE, canAskPerson, makeCodingConsent } from "./approvals.mjs";
 import { createBench } from "./bench.mjs";
 import { installedFeatures } from "./claude-code.mjs";
 import { codexCodingArgs } from "./codex.mjs";
@@ -52,7 +52,7 @@ export async function openCoding({ job, engine, onStatus = () => {}, onApproval 
   const mailbox = createMailbox(deps.mailboxRoot);
   const bench = (deps.createBench ?? createBench)({ dir, job, boards: sync.boards, design: sync.design, activity, onStatus, onApproval, flashMethod: flashTakesMethod(tools), callTool, cdeps: deps.cdeps ?? compileDeps({ log }), ...(deps.bench ?? {}) });
   const server = serveMailbox(mailbox, (op, args) => bench.handle(op, args));
-  const canAsk = (deps.canAsk ?? interactive)();
+  const canAsk = (deps.canAsk ?? canAskPerson)();
   const sandbox = (deps.sandboxAvailable ?? sandboxAvailable)();
   const session = {
     dir, sync, boards: sync.boards, activity, mailbox, uploaded: [],
@@ -63,7 +63,7 @@ export async function openCoding({ job, engine, onStatus = () => {}, onApproval 
     codexArgs: engine === "codex" ? codexCodingArgs({ server: deps.server ?? dalgrak.server(), mailbox, canAsk, ...(deps.benchBin ? { bin: deps.benchBin } : {}) }) : [],
     codexEnv: {},
     benchBin: deps.benchBin,
-    /** Codex가 샌드박스 밖에서 실행하려고 물어 온 명령: 막을 것은 막고, 나머지는 연결 앱 창에서 사람에게 묻는다 */
+    /** Codex가 샌드박스 밖에서 실행하려고 물어 온 명령: 막을 것은 막고, 나머지는 사람에게 묻는다 */
     permitCommand: async (command, info) => (typeof bench.permitCommand === "function" ? bench.permitCommand(command, info) : { allow: false }),
     /** 턴이 끝까지 됐을 때: 한 일을 모아 답에 붙인다 */
     async finish(text) {

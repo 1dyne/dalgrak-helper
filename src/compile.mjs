@@ -506,7 +506,7 @@ export const CONSENT_QUESTION = "펌웨어를 만들려면 도구를 내려받�
  * 도구를 내려받기 전에 한 번 묻고 대답을 기억한다. read() → "on" | "off" | undefined, write(v), ask(question) → true | false | null(대답 없음)
  * 화면 없이 켜져 있어 물을 수 없으면 할 일을 알려 주는 CompileFailure를 던진다.
  */
-export function makeConsent({ read, write, ask, interactive }) {
+export function makeConsent({ read, write, ask, interactive, web = () => false }) {
   let asking = null;
   return async (say = async () => {}) => {
     const value = read();
@@ -514,9 +514,11 @@ export function makeConsent({ read, write, ask, interactive }) {
     if (value === "off") return false;
     if (!interactive()) throw new CompileFailure("펌웨어를 만들려면 도구를 내려받아야 하는데, 연결 앱이 창 없이 켜져 있어 여쭤볼 수 없었어요. 터미널에서 'npx github:1dyne/dalgrak-helper compile on'을 한 번 실행하고 다시 눌러 주세요.", "consent_needed");
     asking ??= (async () => {
-      await say("컴퓨터의 연결 앱 창에서 도구 내려받기를 허락해 주세요(처음 한 번만 물어요).");
+      await say(web() ? "도구 내려받기 허락을 기다리는 중 (처음 한 번만 물어요)" : "컴퓨터의 연결 앱 창에서 도구 내려받기를 허락해 주세요(처음 한 번만 물어요).");
       const answer = await ask(CONSENT_QUESTION);
-      if (answer === null) throw new CompileFailure("연결 앱 창에서 대답이 없어서 도구를 내려받지 않았어요. 연결 앱 창에서 y를 누르고 다시 눌러 주세요.", "consent_timeout");
+      if (answer === null) throw new CompileFailure(web() ? "허락이 없어서 도구를 내려받지 않았어요. 다시 누르면 한 번 더 여쭤봐요." : "연결 앱 창에서 대답이 없어서 도구를 내려받지 않았어요. 연결 앱 창에서 y를 누르고 다시 눌러 주세요.", "consent_timeout");
+      // 화면에서 누른 "안 돼요"는 이번만이다: 화면만 보는 사람은 터미널에서 되돌릴 수 없다.
+      if (!answer && web()) throw new CompileFailure("허락하지 않아서 도구를 내려받지 않았어요. 다시 누르면 한 번 더 여쭤봐요.", "consent_denied");
       write(answer ? "on" : "off");
       return answer;
     })().finally(() => { asking = null; });

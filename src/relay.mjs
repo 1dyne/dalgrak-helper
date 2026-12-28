@@ -7,6 +7,7 @@ import { runCodexTurn } from "./codex.mjs";
 import { CLAUDE_MODELS, claudeAvailable, isClaudeModel, runClaudeTurn } from "./claude-code.mjs";
 import { codingSetting, setCoding } from "./approvals.mjs";
 import { openCoding } from "./coding.mjs";
+import { setWebAsk } from "./web-ask.mjs";
 import { withHeartbeat } from "./compile.mjs";
 import { handleShape3d, shape3dStatus } from "./shape3d.mjs";
 
@@ -114,7 +115,7 @@ export async function handle(job, context, log, { answerImpl = answer, send = re
       // 연결 앱 창에서 사람의 확인을 기다린다 → 대답이 났다. 서버가 받는다고 알려 준 경우에만 보낸다.
       onApproval: (event) => {
         if (event.state === "waiting") waiting++; else if (event.state !== "no_window") waiting = Math.max(0, waiting - 1);
-        if (takes(job, "approval")) { push({ type: "approval", state: event.state, kind: event.kind, label: String(event.label ?? "").slice(0, 300) }); void flush(); }
+        if (takes(job, "approval")) { push({ type: "approval", state: event.state, kind: event.kind, label: String(event.label ?? "").slice(0, 300), ...(event.web && takes(job, "approval_web") ? { web: true } : {}) }); void flush(); }
       }
     }));
     push({ type: "done", text: (text || "답변이 비어 있어요. 다시 말씀해주세요.").slice(0, 20000) });
@@ -166,7 +167,7 @@ export async function prepare(version) {
 export async function serve({ version, log = console.log, signal, call = dalgrak.call, prepareImpl = prepare, handleImpl = handle, shape3dStatusImpl = shape3dStatus, shape3dImpl = handleShape3d, device = newDevice() }) {
   let context = await prepareImpl(version);
   let preparedAt = Date.now();
-  log(`준비됐어요. 모델: ${context.model} · 달그락 도구 ${context.tools.length}개${engine() === "codex" ? " · Codex로 코드·파일 작업" : ""} · 코딩 권한: ${codingSetting() === "on" ? "켜짐" : codingSetting() === "off" ? "꺼짐" : "처음 쓸 때 이 창에서 물어요"}`);
+  log(`준비됐어요. 모델: ${context.model} · 달그락 도구 ${context.tools.length}개${engine() === "codex" ? " · Codex로 코드·파일 작업" : ""} · 코딩 권한: ${codingSetting() === "on" ? "켜짐" : codingSetting() === "off" ? "꺼짐" : "처음 쓸 때 물어요"}`);
   log("이 창을 켜 둔 동안 달그락 대장간(어느 기기에서든)에서 대화할 수 있어요.");
   let failures = 0;
   let announced = null;
@@ -186,6 +187,7 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
       failures = 0;
       const { job, account, features: offered, standby } = await response.json();
       features = Array.isArray(offered) ? offered : [];
+      setWebAsk(features.includes("approval_web"));
       if (!!standby !== waiting) {
         waiting = !!standby;
         log(waiting ? `같은 계정의 다른 연결 앱${standby.lead ? `(${standby.lead})` : ""}이 더 나중에 켜져서 그쪽이 일을 맡고 있어요. 그쪽이 꺼지면 이 컴퓨터가 이어받아요. 이 컴퓨터로 받으려면 이 창을 닫고 다시 켜 주세요.` : "이제 이 컴퓨터가 일을 맡아요.");
