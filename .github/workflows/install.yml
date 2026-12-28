@@ -96,14 +96,23 @@ jobs:
           if (Get-Process -Id $first -ErrorAction SilentlyContinue) { Write-Host "still running"; exit 1 }
           # 윈도우에서는 끄면 기록이 남는다(다음에 켤 때 죽은 것으로 본다). 다음 검사가 옛 번호를 읽지 않게 치운다
           Remove-Item $run -ErrorAction SilentlyContinue
-      - name: dalgrak:// 등록, 함께 켜기는 저절로 켜지지 않는다
+      - name: dalgrak:// 등록, 바로가기로 켜면 함께 켜지고, 끄면 다시 켜지지 않는다
         shell: powershell
         run: |
           $command = (Get-Item "HKCU:\Software\Classes\dalgrak\shell\open\command").GetValue("")
           Write-Host $command
           if ($command -notlike "*start.ps1*" -or $command -like "*%*") { Write-Host "bad open command"; exit 1 }
           if ($null -eq (Get-Item "HKCU:\Software\Classes\dalgrak").GetValue("URL Protocol")) { Write-Host "no URL Protocol"; exit 1 }
-          if (Get-ChildItem ([Environment]::GetFolderPath("Startup")) -Filter *.bat) { Write-Host "autostart must be a choice"; exit 1 }
+          $startup = [Environment]::GetFolderPath("Startup")
+          if (-not (Get-ChildItem $startup -Filter *.bat)) { Write-Host "no autostart after install"; exit 1 }
+          $root = Join-Path $env:LOCALAPPDATA "dalgrak-helper"
+          $app = "$root\app\bin\dalgrak-helper.mjs"
+          & "$root\node\node.exe" $app autostart off
+          if (Get-ChildItem $startup -Filter *.bat) { Write-Host "autostart off did not remove"; exit 1 }
+          & "$root\node\node.exe" $app launch --quiet
+          if (Get-ChildItem $startup -Filter *.bat) { Write-Host "autostart came back"; exit 1 }
+          & "$root\node\node.exe" $app stop
+          Remove-Item (Join-Path $env:USERPROFILE ".config\dalgrak-helper\run.json") -ErrorAction SilentlyContinue
       - name: 등록된 명령으로 켜고(주소가 붙어 와도), 또 켜도 하나이고, 끌 수 있다
         shell: powershell
         run: |
