@@ -62,9 +62,9 @@ async function token({ force = false } = {}) {
 }
 
 /** 달그락 서버에 로그인한 채로 요청한다. 401이면 토큰을 한 번 바꿔 다시 한다. */
-export async function call(path, body, { signal, timeoutMs = 40_000 } = {}) {
+export async function call(path, body, { signal, timeoutMs = 40_000, headers = {} } = {}) {
   for (let attempt = 0; ; attempt++) {
-    const response = await fetch(`${server()}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await token({ force: attempt > 0 })}` }, body: JSON.stringify(body), signal: signal ?? AbortSignal.timeout(timeoutMs) });
+    const response = await fetch(`${server()}${path}`, { method: "POST", headers: { ...headers, "content-type": "application/json", authorization: `Bearer ${await token({ force: attempt > 0 })}` }, body: JSON.stringify(body), signal: signal ?? AbortSignal.timeout(timeoutMs) });
     if (response.status === 401 && attempt === 0) continue;
     if (response.status === 401) throw new DalgrakError("signed_out", "달그락 대장간에 다시 로그인해주세요.");
     return response;
@@ -86,8 +86,10 @@ export async function uploadBytes(path, bytes, { contentType = "application/octe
 }
 
 let rpcId = 0;
-async function rpc(method, params) {
-  const response = await call("/api/mcp", { jsonrpc: "2.0", id: ++rpcId, method, params });
+/** 어느 일에서 부른 도구인지. 여러 일을 함께 할 때 서버가 카드 진행을 제 일에 적는다. 서버가 여러 일을 받는다고 한 일에만 싣는다 */
+export const jobHeaders = (job) => (job?.id && Array.isArray(job.features) && job.features.includes("lanes") ? { "x-dalgrak-job": String(job.id) } : {});
+async function rpc(method, params, job) {
+  const response = await call("/api/mcp", { jsonrpc: "2.0", id: ++rpcId, method, params }, { headers: jobHeaders(job) });
   const body = await response.json().catch(() => null);
   if (!body || body.error) throw new DalgrakError("mcp_error", body?.error?.message ?? `달그락 도구 요청이 실패했어요 (${response.status}).`);
   return body.result;
@@ -97,9 +99,9 @@ export const mcp = {
   initialize: (version) => rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "dalgrak-helper", version } }),
   listTools: async () => (await rpc("tools/list", {})).tools,
   /** 도구 결과를 모델에게 줄 글로 돌려준다. 실패도 글로 돌려줘 모델이 고쳐서 다시 부르게 한다. */
-  callTool: async (name, args) => {
+  callTool: async (name, args, job) => {
     try {
-      const result = await rpc("tools/call", { name, arguments: args });
+      const result = await rpc("tools/call", { name, arguments: args }, job);
       const text = (result.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
       const data = result.structuredContent ? `\n${JSON.stringify(result.structuredContent)}` : "";
       return { ok: !result.isError, text: `${result.isError ? "[거절됨] " : ""}${text}${data}`.slice(0, 60_000) };
@@ -110,9 +112,9 @@ export const mcp = {
 };
 
 /** 도구 결과를 글과 구조 데이터로 따로 돌려준다 (설계를 작업 폴더에 내려놓을 때 쓴다) */
-mcp.callToolData = async (name, args) => {
+mcp.callToolData = async (name, args, job) => {
   try {
-    const result = await rpc("tools/call", { name, arguments: args });
+    const result = await rpc("tools/call", { name, arguments: args }, job);
     const text = (result.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
     return { ok: !result.isError, text, data: result.structuredContent ?? null };
   } catch (error) {

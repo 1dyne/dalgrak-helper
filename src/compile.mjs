@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { withLock } from "./locks.mjs";
 import { createHash } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -181,7 +182,8 @@ const tail = (r) => (r.stderr || r.stdout || "").trim().slice(-300);
  * deps: run, download(url, file) → sha256, fetchText(url), extract(archive, dir, {zip}), exists, mkdir, rm, rename, chmod,
  *       platform, arch, arduinoDir, cliConfig, writeText, consent(say) → boolean (허락 안 받을 상황이면 CompileFailure를 던져도 된다), say(text)
  */
-export async function ensureArduinoCli(deps) {
+export const ensureArduinoCli = (deps) => withLock(`arduino:${deps.arduinoDir}`, () => prepareCli(deps), { onWait: () => { void Promise.resolve(deps.say("다른 일이 펌웨어 도구를 준비하고 있어 기다려요.")).catch(() => {}); } });
+async function prepareCli(deps) {
   const asset = arduinoCliAsset(deps.platform, deps.arch);
   const dir = join(deps.arduinoDir, `arduino-cli-${ARDUINO_CLI_VERSION}`);
   const cli = join(dir, asset.binary);
@@ -252,7 +254,8 @@ export async function withHeartbeat(deps, text, work) {
 }
 
 /** 보드 지원 파일(코어)이 설치돼 있게 한다. job.coreVersion이 있으면 그 버전으로 맞춘다. 새로 설치했으면 true */
-export async function ensureCore(cli, job, deps) {
+export const ensureCore = (cli, job, deps) => withLock(`arduino:${deps.arduinoDir}`, () => prepareCore(cli, job, deps), { onWait: () => { void Promise.resolve(deps.say("다른 일이 보드 지원 파일을 준비하고 있어 기다려요.")).catch(() => {}); } });
+async function prepareCore(cli, job, deps) {
   const list = await deps.run(cli, ["core", "list", "--format", "json", ...urlArgs(job.coreUrl), ...base(deps)], { timeoutMs: TIMEOUTS.coreList });
   const installed = list.code === 0 ? installedCoreVersion(list.stdout, job.core) : null;
   if (installed && (!job.coreVersion || installed === job.coreVersion)) return false;
@@ -492,7 +495,8 @@ export function realDeps({ arduinoDir, consent, log = () => {} }) {
     rename: (a, b) => rename(a, b),
     chmod: (p, mode) => (process.platform === "win32" ? Promise.resolve() : chmod(p, mode)),
     mkdtemp: () => mkdtemp(join(tmpdir(), "dalgrak-compile-")),
-    writeText: (p, text) => writeFile(p, text, { mode: 0o600 }),
+    // 같은 내용이면 다시 쓰지 않는다: 다른 일이 컴파일하며 읽는 설정 파일을 잠깐이라도 비우지 않게.
+    writeText: async (p, text) => { if (existsSync(p) && await readFile(p, "utf8").catch(() => null) === text) return; await writeFile(p, text, { mode: 0o600 }); },
     readBytes: async (p) => { const s = await stat(p); if (s.size > LIMITS.imageBytes) throw new CompileFailure(`결과 파일이 너무 커요(${Math.round(s.size / 1024)}KB).`, "too_large"); return new Uint8Array(await readFile(p)); },
     listDir: (p) => readdir(p)
   };

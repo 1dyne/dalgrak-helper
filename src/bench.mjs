@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { withLock } from "./locks.mjs";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { gate as realGate, sha256 } from "./approvals.mjs";
@@ -33,7 +34,12 @@ export const BENCH_TOOLS = Object.freeze([
 /** Claude Code의 --permission-prompt-tool이 부르는 도구. 답은 { behavior: "allow" | "deny" } 한 덩어리 */
 export const PERMISSION_TOOL = Object.freeze({ name: "ask_permission", title: "사용자에게 허락 받기", description: "Claude Code가 허락이 필요한 도구 호출을 사용자에게 확인받을 때 써요. 직접 부르지 마세요.", inputSchema: { type: "object", properties: { tool_name: { type: "string" }, input: { type: "object" } } } });
 
-export const BENCH_TITLES = new Map(BENCH_TOOLS.map((t) => [t.name, t.title]));
+/**
+ * 작업 폴더 열기. 사용자의 물음에 답하는 첫 부분에는 이 도구만 있다(relay.mjs): 물음마다 설계를 내려놓고 폴더를 훑느라
+ * 첫마디가 늦어지지 않게, 파일이나 명령이 정말 필요할 때만 부르게 한다. 부르면 파일·명령·컴파일 도구가 모두 있는 상태로 이어진다.
+ */
+export const OPEN_TOOL = Object.freeze({ name: "open_workspace", title: "작업 폴더 열기", description: "이 프로젝트의 작업 폴더를 열어요. 파일을 읽거나 고치고, 명령을 실행하고, 펌웨어 컴파일·보드에 올리기·시리얼 읽기·기기 설치를 하려면 먼저 불러요. 물음에 답하는 데는 필요 없어요. 부르기 전에 지금 답할 수 있는 말을 먼저 해요.", inputSchema: { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", description: "폴더를 열어 할 일 한 줄" } } } });
+export const BENCH_TITLES = new Map([...BENCH_TOOLS, OPEN_TOOL].map((t) => [t.name, t.title]));
 export const INSTALL_HINTS = {
   pio: "PlatformIO가 이 컴퓨터에 없어요. 연결 앱은 PlatformIO를 대신 깔지 않아요. 사용자에게 https://platformio.org/install/cli 의 안내대로 설치해 달라고 하거나, Arduino 스케치(.ino)로 만들면 연결 앱이 arduino-cli를 준비해 컴파일할 수 있어요.",
   idf: "ESP-IDF(idf.py)가 이 컴퓨터에 없거나 환경이 켜져 있지 않아요. 연결 앱은 ESP-IDF를 대신 깔지 않아요. 사용자에게 https://docs.espressif.com/projects/esp-idf/en/stable/esp32/get-started/ 의 안내대로 설치하고, ESP-IDF 환경을 켠 터미널에서 연결 앱을 다시 켜 달라고 해 주세요. 또는 Arduino 스케치(.ino)로 만들면 연결 앱이 arduino-cli를 준비해요.",
@@ -165,6 +171,7 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     return { fqbn, core, coreUrl: ALLOWED_CORES[core], coreVersion: folder.board?.core === core ? folder.board.coreVersion ?? null : null };
   }
 
+  const portWait = () => onStatus("다른 일이 이 보드를 쓰고 있어 기다려요");
   const buildDir = (rel) => { const path = join(dir, ".dalgrak", "build", slugOf(rel)); mkdirSync(path, { recursive: true }); return path; };
 
   async function arduinoCli() {
@@ -242,11 +249,15 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     if (!allowed.ok) { activity.denied.push({ what: `보드에 올리기 (${folder.rel})`, why: allowed.how === "denied" ? "사용자가 허락하지 않았어요" : "확인을 받지 못했어요" }); return { ok: false, text: allowed.message }; }
     const built = await compile(args, op); if (!built.ok) return built;
     const picked = await pickPort(op, args.port); if (picked.error) return picked.error;
+    // 같은 보드(포트)에 두 일이 함께 올리거나 읽지 않는다.
+    const { r, how } = await withLock(`port:${picked.port}`, async () => {
     onStatus("보드에 올리는 중");
     let r; let how;
     if (built.kind === "pio") { how = `pio run -t upload --upload-port ${picked.port}`; r = await beat("보드에 올리고 있어요", run("pio", ["run", "-d", folder.full, "-t", "upload", "--upload-port", picked.port], { timeoutMs: TIME.upload, cwd: folder.full })); }
     else if (built.kind === "idf") { how = `idf.py -p ${picked.port} flash`; r = await beat("보드에 올리고 있어요", run("idf.py", ["-C", folder.full, "-p", picked.port, "flash"], { timeoutMs: TIME.upload, cwd: folder.full })); }
     else { how = `arduino-cli upload -p ${picked.port} --fqbn ${built.board.fqbn}`; r = await beat("보드에 올리고 있어요", run(built.cli, ["upload", "-p", picked.port, `--fqbn=${built.board.fqbn}`, "--input-dir", built.build, ...cliArgs(), folder.full], { timeoutMs: TIME.upload, cwd: folder.full })); }
+    return { r, how };
+    }, { onWait: portWait });
     const version = firmwareVersion(folder.full);
     const ok = r.code === 0;
     const recorded = await record(version, ok, how);
@@ -263,10 +274,13 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     const send = typeof args.send === "string" && args.send.length <= 200 && !/[\r\n]/.test(args.send) ? args.send : null;
     const picked = await pickPort(op, args.port); if (picked.error) return picked.error;
     const usePio = folder && projectKind(folder.full).kind === "pio" && !existsSync(cliPath());
-    let r;
+    let ready = null;
+    if (!usePio) { ready = await arduinoCli(); if (ready.error) return fail(op, ready.error, "arduino-cli를 준비하지 못했어요"); }
+    const r = await withLock(`port:${picked.port}`, () => {
     onStatus("시리얼 줄을 읽는 중");
-    if (usePio) r = await listen("pio", ["device", "monitor", "--port", picked.port, "--baud", String(baud), "--quiet"], { seconds, send });
-    else { const ready = await arduinoCli(); if (ready.error) return fail(op, ready.error, "arduino-cli를 준비하지 못했어요"); r = await listen(ready.cli, ["monitor", "-p", picked.port, "--config", `baudrate=${baud}`, "--quiet", ...cliArgs()], { seconds, send }); }
+    if (usePio) return listen("pio", ["device", "monitor", "--port", picked.port, "--baud", String(baud), "--quiet"], { seconds, send });
+    return listen(ready.cli, ["monitor", "-p", picked.port, "--config", `baudrate=${baud}`, "--quiet", ...cliArgs()], { seconds, send });
+    }, { onWait: portWait });
     const lines = String(r.stdout).split(/\r?\n/).map((l) => l.replace(/[\u0000-\u0008\u000b-\u001f]/g, "").trimEnd()).filter(Boolean).slice(0, 300);
     if (!lines.length) return fail(op, `${seconds}초 동안 ${picked.port} 에서 아무 줄도 오지 않았어요 (속도 ${baud}).${r.stderr.trim() ? `\n${tail(r.stderr, 600)}` : ""}\n확인할 것: 통신 속도가 펌웨어의 Serial.begin 숫자와 같은지, 다른 프로그램이 포트를 쓰고 있지 않은지, 펌웨어가 주기적으로 줄을 보내는지. 줄이 없는 것을 정상이라고 말하지 마세요.`, `시리얼: ${picked.port} 에서 ${seconds}초 동안 줄이 없었어요`);
     let checked = "데이터 약속이 아직 없어 검사하지 않았어요.";
@@ -287,7 +301,7 @@ export function createBench({ dir, job, boards = [], design = null, activity, on
     if (!allowed.ok) { activity.denied.push({ what: `라이브러리 받기 (${target})`, why: allowed.how === "denied" ? "사용자가 허락하지 않았어요" : "확인을 받지 못했어요" }); return { ok: false, text: allowed.message }; }
     const ready = await arduinoCli(); if (ready.error) return fail(op, ready.error, "arduino-cli를 준비하지 못했어요");
     onStatus("라이브러리를 받는 중");
-    const r = await beat("라이브러리를 받고 있어요", run(ready.cli, ["lib", "install", target, ...cliArgs()], { timeoutMs: TIME.lib }));
+    const r = await withLock(`arduino:${cdeps.arduinoDir}`, () => beat("라이브러리를 받고 있어요", run(ready.cli, ["lib", "install", target, ...cliArgs()], { timeoutMs: TIME.lib })), { onWait: () => onStatus("다른 일이 펌웨어 도구를 준비하고 있어 기다려요") });
     if (r.code !== 0) return fail(op, `라이브러리를 받지 못했어요: ${tail(`${r.stdout}\n${r.stderr}`, 800)}`, `라이브러리 받기 실패: ${target}`);
     note(op, true, `라이브러리 받음: arduino-cli lib install ${target}`);
     return { ok: true, text: `라이브러리 ${target} 를 받았어요. 다시 bench_compile 해 보세요.` };

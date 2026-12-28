@@ -42,8 +42,8 @@ export async function openCoding({ job, engine, onStatus = () => {}, onApproval 
   const consent = deps.consent ?? makeCodingConsent({ root });
   const allowed = await consent(async (text) => onStatus(text), onApproval);
   if (!allowed.on) return { off: CODING_OFF_NOTE[allowed.why] ?? CODING_OFF_NOTE.off };
-  const callData = deps.callData ?? dalgrak.mcp.callToolData;
-  const callTool = deps.callTool ?? dalgrak.mcp.callTool;
+  const callData = deps.callData ?? ((name, args) => dalgrak.mcp.callToolData(name, args, job));
+  const callTool = deps.callTool ?? ((name, args) => dalgrak.mcp.callTool(name, args, job));
   const dir = projectDir(job, root);
   onStatus("달그락의 설계를 작업 폴더에 내려놓는 중");
   const sync = await syncDesign({ job, dir, callData, fetchFiles: deps.fetchFiles ?? fetchWorkspaceFiles });
@@ -60,7 +60,7 @@ export async function openCoding({ job, engine, onStatus = () => {}, onApproval 
     rules: workspaceRules({ dir, boards: sync.boards, sync, engine }),
     before: snapshot(dir),
     claude: { settings: claudeCodingSettings({ sandbox }), canAsk, sandbox, features: engine === "claude" ? (deps.features ?? installedFeatures()) : {} },
-    codexArgs: engine === "codex" ? codexCodingArgs({ server: deps.server ?? dalgrak.server(), mailbox, canAsk, ...(deps.benchBin ? { bin: deps.benchBin } : {}) }) : [],
+    codexArgs: engine === "codex" ? codexCodingArgs({ server: deps.server ?? dalgrak.server(), mailbox, canAsk, headers: dalgrak.jobHeaders(job), ...(deps.benchBin ? { bin: deps.benchBin } : {}) }) : [],
     codexEnv: {},
     benchBin: deps.benchBin,
     /** Codex가 샌드박스 밖에서 실행하려고 물어 온 명령: 막을 것은 막고, 나머지는 사람에게 묻는다 */

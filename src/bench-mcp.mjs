@@ -1,14 +1,15 @@
 import { createInterface } from "node:readline";
-import { BENCH_TOOLS, PERMISSION_TOOL } from "./bench.mjs";
+import { BENCH_TOOLS, OPEN_TOOL, PERMISSION_TOOL } from "./bench.mjs";
 import { requestMailbox } from "./mailbox.mjs";
 
 // Claude Code와 Codex가 띄우는 작은 도구 서버(MCP, 표준 입출력으로 한 줄에 JSON 하나씩).
 // 스스로는 아무것도 실행하지 않고, 받은 요청을 우체통(mailbox.mjs)에 놓아 연결 앱 본체에 넘긴다.
 // 실행: dalgrak-helper bench-mcp   (환경 변수 DALGRAK_BENCH_MAILBOX = 우체통 폴더)
 
-export async function serveBenchMcp({ input = process.stdin, output = process.stdout, mailbox = process.env.DALGRAK_BENCH_MAILBOX, version = "0" } = {}) {
+export async function serveBenchMcp({ input = process.stdin, output = process.stdout, mailbox = process.env.DALGRAK_BENCH_MAILBOX, mode = process.env.DALGRAK_BENCH_MODE, version = "0" } = {}) {
   const send = (message) => output.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-  const tools = [...BENCH_TOOLS, PERMISSION_TOOL].map(({ name, title, description, inputSchema }) => ({ name, title, description, inputSchema }));
+  // open: 물음에 먼저 답하는 턴. 작업 폴더를 여는 도구 하나만 보여 준다
+  const tools = (mode === "open" ? [OPEN_TOOL] : [...BENCH_TOOLS, PERMISSION_TOOL]).map(({ name, title, description, inputSchema }) => ({ name, title, description, inputSchema }));
   const lines = createInterface({ input });
   const running = new Set();
   lines.on("line", (line) => {
