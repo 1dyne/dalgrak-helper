@@ -170,6 +170,8 @@ test("파일이 필요하면 답한 뒤 폴더를 열어 이어서 한다. 도�
   assert.equal(opened, 1); assert.deepEqual(seen(first).tools, ["open_workspace"]); assert.match(seen(first).calls[0].result.content[0].text, /폴더를 열었어요/);
   const s = seen(); assert.ok(s.settings, "이어지는 부분은 코드 작업 턴이다"); assert.match(s.args[s.args.indexOf("--tools") + 1], /Write.*Bash/);
   assert.match(s.stdin, /이미 한 답을 되풀이하지 말고[\s\S]*/); assert.match(s.stdin, /버전 확인/);
+  // 두 번째 부분은 같은 말에 다시 답하지 않는다: 앞의 답을 함께 받고, "먼저 답한다"는 지침은 받지 않는다
+  assert.match(s.stdin, /이미 답했어요[\s\S]*네가 방금 한 답[\s\S]*설계도를/);
   assert.equal(text, "설계도를 \n\n저장했어요.\n\n설계도를 \n\n저장했어요."); assert.equal(deltas.join(""), text);
   assert.ok(existsSync(join(dir, "made-by-claude.txt"))); assert.ok(savedSession(j).id);
   assert.equal(holder("folder:open-p"), null);
@@ -195,6 +197,8 @@ test("Codex를 고른 사람도 물음에는 일반 방식으로 바로 답하�
 test("지침: 옛 서버의 일은 그대로, 뒤에서 하는 일은 맡은 카드만", () => {
   const old = buildInstructions({ serverInstructions: "S", guide: "G", job: { projectId: "p", channel: "main" } });
   assert.match(old, /첫 도구 호출 전에 get_project/); assert.ok(!old.includes("먼저 답한다"));
+  const next = buildInstructions({ serverInstructions: "S", guide: "G", job: { projectId: "p", channel: "main", followUp: true, delegate: true } });
+  assert.match(next, /처음부터 다시 답하지 않는다/); assert.ok(!next.includes("이번 말에 먼저 답한다")); assert.ok(!next.includes("첫 도구 호출 전에 get_project"));
   const bg = buildInstructions({ serverInstructions: "S", guide: "G", job: back("fw", "hw") });
   assert.match(bg, /「카드 fw」 하나만 끝까지/); assert.match(bg, /사용자 차례로 돌리며/);
 });

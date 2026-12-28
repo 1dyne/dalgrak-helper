@@ -78,7 +78,7 @@ async function openFolder({ open, args, job, log, onStatus, signal }) {
  */
 export async function answer({ job, context, version, onDelta, onStatus, onActivity = () => {}, onApproval = () => {}, log = () => {}, which = engine(), codexTurn = runCodexTurn, responsesTurn = runTurn, claudeTurn = runClaudeTurn, open = openCoding, benchBin, signal }) {
   const model = context.models.some((m) => m.slug === job.model) ? job.model : context.model;
-  const instructions = buildInstructions({ serverInstructions: context.serverInstructions, guide: context.guide, job });
+  let instructions = buildInstructions({ serverInstructions: context.serverInstructions, guide: context.guide, job });
   const claude = isClaudeModel(model);
   // PDF는 Claude Code 방식만 읽는다. 다른 방식에서는 말없이 버리지 않고, 못 읽었다고 AI에게 알려 사용자에게 전하게 한다.
   if (!claude && (job.docs ?? []).length) job = { ...job, text: `${job.text}\n\n(사용자가 PDF를 함께 보냈지만 이 방식에서는 PDF를 읽을 수 없어요. 필요한 부분을 글로 붙여 달라고 해주세요.)` };
@@ -108,7 +108,13 @@ export async function answer({ job, context, version, onDelta, onStatus, onActiv
       if (first && !coding) return first;
       if (coding) {
         if (first) onDelta("\n\n");
-        job = { ...job, now: undefined, text: `${job.text}\n\n(달그락이 붙인 말: 방금 이 말에 이렇게 답했어요 — ${first.slice(-1500) || "아직 답하지 않음"}\n이제 작업 폴더가 열렸어요. 필요한 일: ${asked.reason || "위 말에 필요한 파일·명령 일"}. 이미 한 답을 되풀이하지 말고 이 일만 이어서 해요. 지난 턴에서 남은 다른 일은 하지 않아요.)` };
+        const need = asked.reason || "이번 말에 필요한 파일·명령 일";
+        job = { ...job, now: undefined, followUp: true, text: first
+          ? `(아래 말에는 이미 답했어요. 다시 답하지 말고 '지금 할 일'만 해요.)\n${job.text}\n\n# 네가 방금 한 답 (사용자가 이미 읽었어요)\n${first.slice(-4000)}\n\n# 지금 할 일\n작업 폴더가 열렸어요: ${need}. 이미 한 답을 되풀이하지 말고, 새로 알게 된 것과 고칠 것만 짧게 적어요. 지난 턴에서 남은 다른 일은 하지 않아요.`
+          : `${job.text}\n\n(달그락이 붙인 말: 작업 폴더가 열렸어요. 필요한 일: ${need}. 지난 턴에서 남은 다른 일은 하지 않아요.)` };
+        // '이번 말에 먼저 답한다'는 지침은 앞부분의 것이다. 그대로 두면 같은 말에 처음부터 다시 답한다
+        instructions = buildInstructions({ serverInstructions: context.serverInstructions, guide: context.guide, job: first ? job : { ...job, followUp: false } });
+        shared.instructions = instructions;
       }
     }
     if (!coding && canCode) { const opened = await openNow(); if (opened.off) offNote = opened.off; else coding = opened; }
