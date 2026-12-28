@@ -58,16 +58,21 @@ export function dialogAnswer({ platform = process.platform, stdout, buttons }) {
  * 알림 창으로 묻는다.
  * @returns {Promise<number|null>} 고른 단추의 번호. 대답이 없거나 창을 띄우지 못했으면 null(= 허락하지 않음)
  */
-export function nativeAsk({ text, buttons, timeoutSec = 300, platform = process.platform, spawnImpl = spawn }) {
+export function nativeAsk({ text, buttons, timeoutSec = 300, platform = process.platform, spawnImpl = spawn, signal }) {
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(null);
     let out = "";
     try {
       const { command, args, env } = dialogCommand({ platform, text, buttons, timeoutSec });
       const child = spawnImpl(command, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
       const timer = setTimeout(() => { try { child.kill(); } catch { /* 이미 끝남 */ } }, (timeoutSec + 15) * 1000);
+      // 달그락 화면에서 먼저 답했으면 이 창은 거둔다
+      const close = () => { try { child.kill(); } catch { /* 이미 끝남 */ } };
+      signal?.addEventListener("abort", close, { once: true });
+      const end = () => { clearTimeout(timer); signal?.removeEventListener("abort", close); };
       child.stdout.on("data", (chunk) => { out += chunk; });
-      child.on("error", () => { clearTimeout(timer); resolve(null); });
-      child.on("close", (code) => { clearTimeout(timer); resolve(code === 0 ? dialogAnswer({ platform, stdout: out, buttons }) : null); });
+      child.on("error", () => { end(); resolve(null); });
+      child.on("close", (code) => { end(); resolve(code === 0 ? dialogAnswer({ platform, stdout: out, buttons }) : null); });
     } catch { resolve(null); }
   });
 }

@@ -173,7 +173,8 @@ test("코딩 권한이 없으면: 작업 폴더를 만들지 않고, 파일을 �
   const w = world({ consent: { on: false, why: "off" } });
   const closed = await w.open("claude");
   assert.deepEqual(closed, { off: CODING_OFF_NOTE.off });
-  assert.match(CODING_OFF_NOTE.off, /dalgrak-helper coding on/); assert.match(CODING_OFF_NOTE.no_window, /창 없이/);
+  assert.match(CODING_OFF_NOTE.off, /코딩 권한 옆 \[켜기\]/); assert.doesNotMatch(Object.values(CODING_OFF_NOTE).join(" "), /터미널|dalgrak-helper coding/); // 비개발자에게 터미널 명령을 시키지 않는다
+  assert.match(CODING_OFF_NOTE.no_window, /창 없이/);
   assert.deepEqual(readdirSync(w.root), []); assert.equal(w.state.tools.length, 0);
   // answer(): Claude는 설계 방식(파일·명령 없음)으로 답하고, 지침에 꺼져 있다는 말이 들어간다
   const context = { models: [{ slug: "claude:sonnet" }, { slug: "gpt-test" }], model: "claude:sonnet", serverInstructions: "서버 규칙", guide: "", tools: [], version: "0" };

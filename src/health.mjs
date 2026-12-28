@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claudeAvailable, claudeLoggedIn } from "./claude-code.mjs";
 import * as openai from "./openai-auth.mjs";
@@ -19,11 +19,12 @@ const LOG_MAX = 512 * 1024;
 
 /**
  * 지금 답할 수 있는가.
- * @returns {{ state: "ok"|"login", what?: "claude" }}
+ * @returns {{ state: "ok"|"login", what?: "claude"|"missing" }}
  */
 export function checkHealth({ hasClaude = claudeAvailable, loggedIn = claudeLoggedIn, hasChatgpt = () => openai.planEnabled() } = {}) {
   if (hasChatgpt()) return { state: "ok" };
-  if (!hasClaude()) return { state: "ok" };
+  // Claude Code도 ChatGPT도 없다: 답할 AI가 없다. 끄지 않고 켜 둔 채 화면이 할 일 하나를 알리게 한다.
+  if (!hasClaude()) return { state: "login", what: "missing" };
   // 알 수 없으면(옛 Claude Code) 된다고 본다. 안 되면 그 턴의 실패가 알려 준다.
   return loggedIn() === false ? { state: "login", what: "claude" } : { state: "ok" };
 }
@@ -47,6 +48,35 @@ export function running({ now = Date.now(), isAlive = alive, self = process.pid 
   return run;
 }
 export const writeRun = (patch = {}) => { try { write(RUN_FILE, { ...(read(RUN_FILE) ?? {}), pid: process.pid, ...patch, beatAt: new Date().toISOString() }); } catch { /* 다음에 */ } };
+/**
+ * 이 프로세스가 '켜져 있는 연결 앱'이 되겠다고 적는다. 두 번 눌러 거의 함께 뜬 둘이 서로를 못 보고 둘 다 켜지지 않게,
+ * 보고 적는 짧은 동안은 한 프로세스만 들어온다(파일을 새로 만드는 데 성공한 쪽).
+ * @returns {object|null} 이미 켜져 있는 것. null이면 이쪽이 맡았다
+ */
+export function claimRun(patch = {}, { waitMs = 5000 } = {}) {
+  const lock = join(configDir(), "run.lock");
+  const until = Date.now() + waitMs;
+  let mine = false;
+  read(RUN_FILE); // 폴더가 없으면 만든다
+  while (!mine && Date.now() < until) {
+    try { closeSync(openSync(lock, "wx")); mine = true; }
+    catch {
+      // 잠근 채 죽은 것이 남긴 잠금은 치운다(잠그는 동안은 몇 밀리초다)
+      try { if (Date.now() - statSync(lock).mtimeMs > 10_000) rmSync(lock, { force: true }); } catch { /* 방금 풀렸다 */ }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try {
+    const other = running();
+    if (!other) write(RUN_FILE, { pid: process.pid, child: null, ...patch, beatAt: new Date().toISOString() });
+    return other;
+  } finally { if (mine) { try { rmSync(lock, { force: true }); } catch { /* 다음에 치운다 */ } } }
+}
+/** 살아 있지만 소식이 멈춘 것(방금 잠에서 깨어난 컴퓨터). 다음 소식까지 기다려 볼 만하다 */
+export function sleepy({ isAlive = alive, self = process.pid } = {}) {
+  const run = read(RUN_FILE);
+  return Boolean(run?.pid && run.pid !== self && isAlive(run.pid));
+}
 export const clearRun = () => { try { const run = read(RUN_FILE); if (run?.pid === process.pid) write(RUN_FILE, {}); } catch { /* 그만 */ } };
 
 // ── 뒤에서 돌 때의 기록 ──────────────────────────────────────────────────────

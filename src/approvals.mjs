@@ -123,7 +123,7 @@ export const APPROVAL_LABEL_MAX = 300;
 const tell = async (onApproval, state, kind, label) => { try { await onApproval?.({ ...(webAskOn() ? { web: true } : {}), state, kind, label: String(label ?? "").replace(/\s+/g, " ").trim().slice(0, APPROVAL_LABEL_MAX) }); } catch { /* 알림이 안 가도 묻는 일은 한다 */ } };
 const CODING_LABEL = "이 컴퓨터에서 코드를 만들고 돌리기 (처음 한 번만 물어요)";
 
-const CODING_DETAIL = (root) => `${root} 아래의 프로젝트 폴더 하나에서만 파일을 만들고 고쳐요.\n지우기·인터넷으로 보내기·보드에 올리기는 그때마다 다시 여쭤봐요.`;
+export const CODING_DETAIL = (root) => `${root} 아래의 프로젝트 폴더 하나에서만 파일을 만들고 고쳐요.\n지우기·인터넷으로 보내기·보드에 올리기는 그때마다 다시 여쭤봐요.`;
 /** 화면에서 "안 돼요"를 눌렀을 때 다시 묻기까지. 화면만 보는 사람은 터미널에서 되돌릴 수 없으므로 영영 끄지 않는다 */
 export const CODING_LATER_MS = 30 * 60_000;
 
@@ -135,6 +135,8 @@ export const CODING_LATER_MS = 30 * 60_000;
  */
 // 함께 도는 여러 일이 같은 물음을 두 번 띄우지 않게, 묻는 중인 것(pending)도 이 앱 전체에서 하나만 둔다.
 const codingLater = { until: 0, pending: null };
+/** 화면에서 권한을 켰다: "조금 뒤에 다시 묻기"를 지운다 */
+export const clearCodingLater = () => { codingLater.until = 0; };
 export function makeCodingConsent({ get = codingSetting, set = setCoding, ask = confirmPerson, canAsk = canAskPerson, web = webAskOn, now = Date.now, root, later = codingLater }) {
   return async (say = async () => {}, onApproval = async () => {}) => {
     const value = get();
@@ -161,8 +163,8 @@ export function makeCodingConsent({ get = codingSetting, set = setCoding, ask = 
 }
 
 export const CODING_OFF_NOTE = {
-  off: "이 컴퓨터의 연결 앱에서 코딩 권한을 꺼 두셨어요. 그래서 파일을 만들거나 명령을 실행하지 않고 대화와 설계만 해요. 켜려면 연결 앱 창에서 `dalgrak-helper coding on`을 실행해 주세요.",
-  no_window: "연결 앱이 창 없이 켜져 있어 코딩 권한을 여쭤볼 수 없었어요. 그래서 이번에는 대화와 설계만 해요. 터미널에서 `dalgrak-helper coding on`을 한 번 실행하면 다음부터 코드 작업을 해요.",
+  off: "이 컴퓨터의 연결 앱에서 코딩 권한을 꺼 두셨어요. 그래서 파일을 만들거나 명령을 실행하지 않고 대화와 설계만 해요. 사용자가 켜고 싶다고 하면 달그락 입력창 아래의 코딩 권한 옆 [켜기]를 눌러 달라고 안내해 주세요.",
+  no_window: "연결 앱이 창 없이 켜져 있어 코딩 권한을 여쭤볼 수 없었어요. 그래서 이번에는 대화와 설계만 해요. 달그락 입력창 아래의 코딩 권한 옆 [켜기]를 누르면 다음부터 코드 작업을 해요.",
   no_answer: "코딩 권한을 물었는데 대답이 없어서 이번에는 파일을 만들거나 명령을 실행하지 않았어요. 다시 말해 주시면 한 번 더 여쭤봐요.",
   later: "사용자가 이번에는 코딩 권한을 허락하지 않았어요. 그래서 파일을 만들거나 명령을 실행하지 않고 대화와 설계만 해요. 30분쯤 뒤에 다시 말하면 달그락 화면에서 한 번 더 여쭤봐요."
 };

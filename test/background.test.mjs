@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ process.env.DALGRAK_HELPER_HOME = mkdtempSync(join(tmpdir(), "dalgrak-bg-"));
 process.env.DALGRAK_KEYCHAIN = "off";
 const { dialogAnswer, dialogCommand, dialogOn } = await import("../src/dialog.mjs");
 const { dialogButtons } = await import("../src/approvals.mjs");
-const { applyUpdate, installInfo, makeUpdater, newer } = await import("../src/update.mjs");
+const { applyUpdate, confirmUpdate, installInfo, latestVersion, makeUpdater, newer, OFFICIAL, rollbackUpdate, tryingUpdate, updateNote } = await import("../src/update.mjs");
 const { checkHealth, running, writeRun } = await import("../src/health.mjs");
 const { claudeCandidates, claudeLoggedIn, locateClaude } = await import("../src/claude-code.mjs");
 const { closeInterrupted, helloOf, noteInflight, report, retryDelay, serve } = await import("../src/relay.mjs");
@@ -88,6 +88,8 @@ test("상태: Claude 로그인이 풀렸고 ChatGPT도 없을 때만 '로그인 
   assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: yes, loggedIn: yes }), { state: "ok" });
   assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: yes, loggedIn: () => null }), { state: "ok" });
   assert.deepEqual(checkHealth({ hasChatgpt: yes, hasClaude: yes, loggedIn: no }), { state: "ok" });
+  // 답할 AI가 하나도 없다: 꺼지지 않고, 화면이 설치를 안내하게 알린다
+  assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: no, loggedIn: no }), { state: "login", what: "missing" });
 });
 
 test("한 대만 켠다: 살아 있고 방금 소식을 남긴 것만 켜져 있는 것으로 본다", () => {
@@ -109,21 +111,23 @@ test("버전 비교", () => {
 });
 
 /** 가짜 설치 폴더(<root>/app + install.json)와, 새 버전 꾸러미를 내주는 작은 서버 */
-async function fakeInstall({ current = "0.1.0", next = "0.2.0", breakIt = false } = {}) {
+async function fakeInstall({ current = "0.1.0", next = "0.2.0", breakIt = false, cut = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dalgrak-root-"));
   const make = (dir, version) => {
     mkdirSync(join(dir, "bin"), { recursive: true });
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "dalgrak-helper", version, type: "module" }));
     writeFileSync(join(dir, "bin", "dalgrak-helper.mjs"), breakIt && version === next ? "process.exit(9);\n" : `console.log("fake ${version}");\n`);
+    mkdirSync(join(dir, "src"), { recursive: true });
+    for (const name of ["relay", "store", "dalgrak"]) writeFileSync(join(dir, "src", `${name}.mjs`), "");
   };
   make(join(root, "app"), current);
-  writeFileSync(join(root, "install.json"), JSON.stringify({ repo: "o/r", ref: "main" }));
+  writeFileSync(join(root, "install.json"), JSON.stringify({ repo: "1dyne/dalgrak-helper", ref: "main" }));
   const src = mkdtempSync(join(tmpdir(), "dalgrak-src-"));
   make(join(src, "r-main"), next);
   execFileSync("tar", ["-czf", join(src, "pkg.tar.gz"), "-C", src, "r-main"]);
   const server = createServer((request, response) => {
-    if (request.url === "/o/r/main/package.json") return response.end(JSON.stringify({ version: next }));
-    if (request.url === "/o/r/tar.gz/main") return response.end(readFileSync(join(src, "pkg.tar.gz")));
+    if (request.url === "/1dyne/dalgrak-helper/main/package.json") return response.end(JSON.stringify({ version: next }));
+    if (request.url === "/1dyne/dalgrak-helper/tar.gz/main") { const whole = readFileSync(join(src, "pkg.tar.gz")); return response.end(cut ? whole.subarray(0, whole.length - 20) : whole); };
     response.writeHead(404).end();
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -142,13 +146,53 @@ test("설치 파일로 깐 것만 스스로 바꾼다", () => {
 test("새 버전을 받아 자리를 바꾼다 (진짜 꾸러미, 진짜 풀기)", { skip: process.platform === "win32" }, async () => {
   const fake = await fakeInstall();
   try {
-    assert.deepEqual(fake.info, { root: fake.root, repo: "o/r", ref: "main" });
+    assert.deepEqual(fake.info, { root: fake.root, repo: "1dyne/dalgrak-helper", ref: "main" });
     const news = await makeUpdater({ current: "0.1.0", info: fake.info, firstDelayMs: 0 })();
     assert.deepEqual(news, { updated: "0.2.0" });
     assert.equal(versionAt(fake.root), "0.2.0");
+    // 새것이 달그락에 이어지기 전까지 옛것을 둔다
+    assert.equal(tryingUpdate({ info: fake.info }), true);
+    assert.equal(existsSync(join(fake.root, "app.old")), true);
+    assert.equal(confirmUpdate({ info: fake.info, version: "0.1.0" }), null); // 옛 코드가 도는 것은 이어진 것이 아니다
+    assert.deepEqual(confirmUpdate({ info: fake.info, version: "0.2.0" }), { from: "0.1.0", to: "0.2.0" });
     assert.equal(existsSync(join(fake.root, "app.old")), false);
+    assert.equal(rollbackUpdate({ info: fake.info }), false); // 이어진 뒤에는 되돌리지 않는다
     assert.equal(existsSync(join(fake.root, "tmp-update")), false);
   } finally { await fake.close(); }
+});
+
+test("바꾼 새것이 이어지지 못하면 옛것으로 되돌리고, 그 버전은 다시 받지 않는다", { skip: process.platform === "win32" }, async () => {
+  const fake = await fakeInstall();
+  try {
+    assert.deepEqual(await makeUpdater({ current: "0.1.0", info: fake.info, firstDelayMs: 0 })(), { updated: "0.2.0" });
+    assert.equal(rollbackUpdate({ info: fake.info }), true);
+    assert.equal(versionAt(fake.root), "0.1.0");
+    assert.equal(updateNote(fake.root).bad, "0.2.0");
+    assert.equal(tryingUpdate({ info: fake.info }), false);
+    assert.equal(await makeUpdater({ current: "0.1.0", info: fake.info, firstDelayMs: 0 })(), null);
+    assert.equal(versionAt(fake.root), "0.1.0");
+  } finally { await fake.close(); }
+});
+
+test("중간에 끊긴 꾸러미는 쓰지 않는다", { skip: process.platform === "win32" }, async () => {
+  const fake = await fakeInstall({ cut: true });
+  try {
+    assert.deepEqual(await applyUpdate({ info: fake.info, current: "0.1.0" }), { ok: false, why: "cut" });
+    assert.equal(versionAt(fake.root), "0.1.0");
+  } finally { await fake.close(); }
+});
+
+test("새 버전은 공식 저장소에서 HTTPS로만 받는다", async () => {
+  const urls = [];
+  const fetchImpl = async (url, options) => { urls.push([String(url), options.redirect]); return { ok: false, status: 404 }; };
+  process.env.DALGRAK_UPDATE_RAW = "http://updates.example.com"; process.env.DALGRAK_UPDATE_CODELOAD = "https://updates.example.com";
+  const root = mkdtempSync(join(tmpdir(), "dalgrak-root-"));
+  await latestVersion({ repo: OFFICIAL, ref: "main", fetchImpl });
+  await applyUpdate({ info: { root, repo: OFFICIAL, ref: "main" }, current: "0.1.0", fetchImpl });
+  assert.deepEqual(urls, [["https://raw.githubusercontent.com/1dyne/dalgrak-helper/main/package.json", "error"], ["https://codeload.github.com/1dyne/dalgrak-helper/tar.gz/main", "error"]]);
+  // 다른 저장소에서 깐 것은 바꾸지 않고 알리기만 한다
+  const other = makeUpdater({ current: "0.1.0", info: { root, repo: "someone/else", ref: "main" }, firstDelayMs: 0, latest: async (source) => { assert.equal(source.repo, OFFICIAL); return "9.0.0"; }, apply: async () => { throw new Error("부르면 안 된다"); } });
+  assert.deepEqual(await other(), { available: "9.0.0" });
 });
 
 test("새것이 켜지지 않으면 바꾸지 않는다", { skip: process.platform === "win32" }, async () => {

@@ -16,17 +16,17 @@ test("바탕화면 바로가기: 맥은 .command, 윈도우는 .bat, 리눅스�
   assert.equal(m.path, "/Users/da/Desktop/달그락 연결 앱.command");
   assert.equal(m.mode, 0o755);
   assert.match(m.content, /^#!\/bin\/bash\n/);
-  assert.match(m.content, /"\/usr\/local\/bin\/node" "\/Users\/da\/app\/bin\/dalgrak-helper\.mjs"/);
+  assert.match(m.content, /"\/usr\/local\/bin\/node" "\/Users\/da\/app\/bin\/dalgrak-helper\.mjs" launch\n/);
   assert.match(m.content, /아무 키나 누르면/);
   const w = shortcutFile(win);
   assert.equal(w.path, "C:\\Users\\da\\Desktop\\달그락 연결 앱.bat");
   assert.match(w.content, /^@echo off\r\nchcp 65001 >nul\r\n/);
-  assert.match(w.content, /"C:\\Program Files\\nodejs\\node\.exe" "C:\\app\\bin\\dalgrak-helper\.mjs"\r\n/);
+  assert.match(w.content, /"C:\\Program Files\\nodejs\\node\.exe" "C:\\app\\bin\\dalgrak-helper\.mjs" launch\r\n/);
   assert.match(w.content, /pause >nul/);
   const l = shortcutFile(linux);
   assert.equal(l.path, "/home/da/Desktop/dalgrak-helper.desktop");
   assert.match(l.content, /Terminal=true/);
-  assert.match(l.content, /Exec="\/usr\/bin\/node" "\/opt\/app\/bin\/dalgrak-helper\.mjs"/);
+  assert.match(l.content, /Exec="\/usr\/bin\/node" "\/opt\/app\/bin\/dalgrak-helper\.mjs" launch\n/);
 });
 
 test("로그인할 때 함께 켜기: 맥 LaunchAgent, 윈도우 시작프로그램, 리눅스 autostart", () => {

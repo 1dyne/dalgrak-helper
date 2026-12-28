@@ -64,13 +64,16 @@ const here = (platform) => (platform === "win32" ? win32.join : join);
 const q = (text) => `"${String(text).replace(/"/g, '\\"')}"`;
 const xml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** @returns {{ path: string, content: string, mode: number }} 바탕화면에 둘 바로가기 */
+/**
+ * 바탕화면에 둘 바로가기. 두 번 누르면 창 없이 뒤에서 켠다(launch). 이미 켜져 있으면 지금 상태와 끄는 길을 보여 준다.
+ * @returns {{ path: string, content: string, mode: number }}
+ */
 export function shortcutFile({ platform = process.platform, home = homedir(), node = process.execPath, bin = binPath(), env = process.env, desktopDir = null } = {}) {
   const j = here(platform);
   if (platform === "darwin") {
     return { path: j(home, "Desktop", `${APP_NAME}.command`), mode: 0o755, content: `#!/bin/bash
-# ${APP_NAME}: 두 번 누르면 켜져요. 이 창을 닫으면 꺼져요.
-${q(node)} ${q(bin)}
+# ${APP_NAME}: 두 번 누르면 켜져요. 켜진 뒤에는 이 창을 닫아도 돼요.
+${q(node)} ${q(bin)} launch
 code=$?
 if [ $code -ne 0 ]; then
   echo
@@ -80,14 +83,14 @@ fi
   }
   if (platform === "win32") {
     const desktop = j(desktopDir || j(env.USERPROFILE || home, "Desktop"), `${APP_NAME}.bat`);
-    return { path: desktop, mode: 0o644, content: ["@echo off", "chcp 65001 >nul", `title ${APP_NAME}`, `${q(node)} ${q(bin)}`, "if errorlevel 1 (", "  echo.", "  echo 문제가 생겨 멈췄어요. 위 글을 확인한 뒤 아무 키나 누르면 창이 닫혀요.", "  pause >nul", ")", ""].join("\r\n") };
+    return { path: desktop, mode: 0o644, content: ["@echo off", "chcp 65001 >nul", `title ${APP_NAME}`, `${q(node)} ${q(bin)} launch`, "if errorlevel 1 (", "  echo.", "  echo 문제가 생겨 멈췄어요. 위 글을 확인한 뒤 아무 키나 누르면 창이 닫혀요.", "  pause >nul", ")", ""].join("\r\n") };
   }
   const desktop = env.XDG_DESKTOP_DIR || j(home, "Desktop");
   return { path: j(desktop, "dalgrak-helper.desktop"), mode: 0o755, content: `[Desktop Entry]
 Type=Application
 Name=${APP_NAME}
-Comment=내 ChatGPT 요금제로 달그락 대장간 대화를 이어줘요
-Exec=${q(node)} ${q(bin)}
+Comment=내 AI로 달그락 대장간 대화를 이어줘요
+Exec=${q(node)} ${q(bin)} launch
 Terminal=true
 ` };
 }
@@ -153,6 +156,92 @@ export function autostartCommands({ platform = process.platform, uid = process.g
   if (platform !== "darwin") return { on: [], off: [] };
   const off = [["launchctl", "bootout", `gui/${uid}/${LABEL}`]];
   return { on: [...off, ["launchctl", "bootstrap", `gui/${uid}`, path]], off };
+}
+
+// ── 웹 화면의 "켜기" 단추 (dalgrak:// 주소) ──────────────────────────────────
+//
+// 브라우저는 컴퓨터의 프로그램을 바로 켤 수 없다. 운영체제에 "dalgrak:// 주소를 열면 이것을 켜라"를 내 계정에만 등록해 두면,
+// 화면의 단추가 그 주소를 열어 연결 앱을 켤 수 있다(브라우저가 "열까요?"를 한 번 묻는다).
+//
+// 이 주소는 아무 웹 페이지나 열 수 있다. 그래서 할 수 있는 일을 하나로 못박는다: 이미 깔린 연결 앱을 켠다. 그것뿐이다.
+//   - 등록하는 명령에 주소를 넣는 자리(%1, %u)를 두지 않는다. 주소에 무엇이 붙어 와도 연결 앱은 받지 않고, 읽지도 않는다.
+//   - 윈도우는 주소를 명령 뒤에 덧붙여 줄 수 있어, 인자를 받지 않는 파일(start.ps1)을 -File로 부른다: 뒤에 온 것은 PowerShell의 옵션이 되지 못한다.
+//   - 켜진 뒤의 일은 평소와 같다: 로그인한 내 계정에만 붙고, 위험한 일은 사람에게 묻는다. 이미 켜져 있으면 두 번째 것은 조용히 끝난다.
+
+export const URL_SCHEME = "dalgrak";
+const URL_KEY = `HKCU\\Software\\Classes\\${URL_SCHEME}`;
+const shq = (text) => `'${String(text).replace(/'/g, `'\\''`)}'`;
+const osa = (text) => `"${String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+
+/**
+ * dalgrak:// 를 등록하고 지울 때 할 일. 순수 함수(테스트한다). 관리자 권한을 쓰지 않는다.
+ * @param {{ root: string }} options root: 설치 폴더(윈도우의 start.ps1이 놓일 곳)
+ * @returns {{ files: {path:string,content:string,mode:number}[], on: string[][], off: string[][], remove: string[], check: string }} check: 이것이 있으면 등록된 것으로 본다
+ */
+export function urlScheme({ platform = process.platform, home = homedir(), node = process.execPath, bin = binPath(), env = process.env, root = dirname(dirname(dirname(bin))) } = {}) {
+  const j = here(platform);
+  if (platform === "win32") {
+    const script = j(root, "start.ps1");
+    const powershell = j(env.SystemRoot || env.windir || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const command = `"${powershell}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${script}"`;
+    return {
+      // Windows PowerShell 5.1은 BOM이 없으면 한글 경로를 잘못 읽는다
+      files: [{ path: script, mode: 0o644, content: `\ufeff# 달그락 화면의 "켜기"가 부르는 파일. 받은 인자는 쓰지 않고, 깔려 있는 연결 앱을 창 없이 켜기만 해요.\r\n${hiddenStartScript({ node, bin })}\r\n` }],
+      on: [
+        ["reg", "add", URL_KEY, "/ve", "/d", `URL:${APP_NAME}`, "/f"],
+        ["reg", "add", URL_KEY, "/v", "URL Protocol", "/d", "", "/f"],
+        ["reg", "add", `${URL_KEY}\\shell\\open\\command`, "/ve", "/d", command, "/f"]
+      ],
+      off: [["reg", "delete", URL_KEY, "/f"]], remove: [script], check: script
+    };
+  }
+  if (platform === "darwin") {
+    // 맥은 .app만 주소를 받을 수 있다. 맥에 들어 있는 osacompile로 아주 작은 앱을 만든다. 주소(theURL)는 받기만 하고 쓰지 않는다.
+    const app = join(home, "Applications", "달그락 켜기.app");
+    const plist = join(app, "Contents", "Info.plist");
+    const start = `do shell script ${osa(`DALGRAK_BACKGROUND=1 PATH=${shq(backgroundPath({ platform, home, node, env }))} nohup ${shq(node)} ${shq(bin)} start >/dev/null 2>&1 &`)}`;
+    const lines = ["on run", start, "end run", "on open location theURL", start, "end open location"];
+    return {
+      files: [],
+      on: [
+        ["mkdir", "-p", dirname(app)],
+        ["osacompile", "-o", app, ...lines.flatMap((line) => ["-e", line])],
+        ["plutil", "-replace", "CFBundleIdentifier", "-string", `${LABEL}.start`, plist],
+        ["plutil", "-replace", "LSUIElement", "-bool", "true", plist],
+        ["plutil", "-replace", "CFBundleURLTypes", "-json", JSON.stringify([{ CFBundleURLName: `${LABEL}.start`, CFBundleURLSchemes: [URL_SCHEME] }]), plist],
+        ["codesign", "--force", "--sign", "-", app],
+        ["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-f", app]
+      ],
+      off: [["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-u", app]], remove: [app], check: plist
+    };
+  }
+  const name = "dalgrak-helper-start.desktop";
+  const dir = join(env.XDG_DATA_HOME || join(home, ".local", "share"), "applications");
+  return {
+    files: [{ path: join(dir, name), mode: 0o644, content: `[Desktop Entry]
+Type=Application
+Name=${APP_NAME} 켜기
+Exec=env DALGRAK_BACKGROUND=1 ${q(node)} ${q(bin)} start
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/${URL_SCHEME};
+` }],
+    on: [["xdg-mime", "default", name, `x-scheme-handler/${URL_SCHEME}`]],
+    off: [], remove: [join(dir, name)], check: join(dir, name)
+  };
+}
+
+/** 등록한다. 되면 true. 안 돼도(회사 컴퓨터의 정책 등) 바탕화면 바로가기로 켤 수 있다 */
+export function registerUrl({ plan = urlScheme(), run = spawnSync } = {}) {
+  try {
+    for (const path of plan.remove) if (path.endsWith(".app")) rmSync(path, { recursive: true, force: true }); // 앱은 새로 만든다
+    for (const file of plan.files) writeFile(file);
+    return plan.on.every(([command, ...args]) => run(command, args, { stdio: "ignore", timeout: 30_000, windowsHide: true }).status === 0);
+  } catch { return false; }
+}
+export function unregisterUrl({ plan = urlScheme(), run = spawnSync } = {}) {
+  for (const [command, ...args] of plan.off) { try { run(command, args, { stdio: "ignore", timeout: 30_000, windowsHide: true }); } catch { /* 계속 지운다 */ } }
+  for (const path of plan.remove) { try { rmSync(path, { recursive: true, force: true }); } catch { /* 계속 */ } }
 }
 
 /** 설치 폴더에 두는 "지우기" 파일. 두 번 누르면 함께 켜기·바로가기·로그인 정보·설치 폴더를 지운다 */

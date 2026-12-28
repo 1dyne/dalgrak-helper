@@ -361,6 +361,8 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
   const stop = new AbortController();
   const quit = () => stop.abort();
   if (signal?.aborted) quit(); else signal?.addEventListener("abort", quit, { once: true });
+  // 끄라고 하면 25초 붙들린 인사가 끝나기를 기다리지 않는다
+  const halted = new Promise((resolve) => stop.signal.addEventListener("abort", () => resolve(null), { once: true }));
   let refreshing = null;
   const refresh = () => (refreshing ??= prepareImpl(version).then((next) => { context = next; preparedAt = Date.now(); }, () => { /* 이전 것을 쓴다 */ }).finally(() => { refreshing = null; }));
 
@@ -419,7 +421,10 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
         const greeting = (state, now) => helloOf({ context, version, features, shape3d, device, running: now, state, home: features.includes("home") ? homeImpl(health) : null });
         const hello = { ...greeting(health.state, lanes.ids()), ...(greeted ? {} : { wait: false }) };
         const told = !!hello.device;
-        const response = await call("/api/helper/poll", hello, { timeoutMs: 40_000 });
+        const asking = Promise.resolve(call("/api/helper/poll", hello, { timeoutMs: 40_000 }));
+        asking.catch(() => {});
+        const response = await Promise.race([asking, halted]);
+        if (!response) break;
         if (response.status === 404) throw Object.assign(new Error("이 달그락 대장간 서버는 아직 화면 안 대화를 지원하지 않아요. 서버가 업데이트된 뒤 다시 켜주세요."), { code: "unsupported_server" });
         // 새 항목을 실은 인사를 서버가 거절하면(서버가 옛것으로 돌아감) 다음 인사는 옛 모양으로 한다.
         if (response.status === 400) features = [];
@@ -469,6 +474,9 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
   } finally {
     quit();
     signal?.removeEventListener("abort", quit);
+    // 사람이 껐으면 화면이 몇 분 동안 "다시 연결 중"으로 헷갈리지 않게, 꺼진다고 한마디 남긴다
+    const goodbye = signal?.aborted && features.includes("home") && homeImpl(health);
+    if (goodbye) await Promise.race([Promise.resolve(call("/api/helper/poll", { ...helloOf({ context, version, features, device, state: health.state, home: { ...goodbye, bye: true } }), wait: false }, { timeoutMs: 3000 })).catch(() => {}), sleep(3000)]);
     if (lanes.size()) await lanes.settle(stopMs);
   }
 }

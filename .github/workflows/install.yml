@@ -1,12 +1,14 @@
 # 한 줄 설치 스크립트(install/)를 실제 맥·윈도우·리눅스에서 돌려 본다.
+# 터미널 없이 켜는 길(dalgrak:// 등록, 뒤에서 켜기, 하나만 켜기, 끄기)도 여기서 진짜로 해 본다.
+# DALGRAK_SERVER는 아무것도 없는 주소다: 시험이 진짜 달그락 서버에 로그인을 청하지 않게.
 # Node.js가 없는 컴퓨터처럼(DALGRAK_OWN_NODE=1) Node.js를 받아 풀고, 연결 앱을 받아 도움말이 뜨는지까지 확인한다.
 name: install
 on:
   pull_request:
-    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/launchers.mjs"]
+    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/**", "test/**", "package.json"]
   push:
     branches: [main]
-    paths: ["install/**", ".github/workflows/install.yml"]
+    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/**", "package.json"]
 permissions:
   contents: read
 jobs:
@@ -20,6 +22,7 @@ jobs:
       DALGRAK_INSTALL_ONLY: "1"
       DALGRAK_OWN_NODE: "1"
       DALGRAK_HELPER_REF: ${{ github.head_ref || github.ref_name }}
+      DALGRAK_SERVER: "http://127.0.0.1:9"
     steps:
       - uses: actions/checkout@v4
       - name: 한 줄 설치처럼 파이프로 실행
@@ -29,6 +32,25 @@ jobs:
           "$HOME/.dalgrak-helper/node/bin/node" -v
           "$HOME/.dalgrak-helper/node/bin/node" "$HOME/.dalgrak-helper/app/bin/dalgrak-helper.mjs" help
           ls "$HOME/Desktop"
+      - name: 화면의 "켜기"가 등록됐는지, 함께 켜기는 저절로 켜지지 않았는지
+        run: |
+          if [ "$(uname -s)" = Darwin ]; then
+            plutil -p "$HOME/Applications/달그락 켜기.app/Contents/Info.plist" | grep -A3 CFBundleURLSchemes | grep dalgrak
+            test ! -e "$HOME/Library/LaunchAgents/app.dalgrak.helper.plist"
+          else
+            grep x-scheme-handler/dalgrak "$HOME/.local/share/applications/dalgrak-helper-start.desktop"
+            test ! -e "$HOME/.config/autostart/dalgrak-helper.desktop"
+          fi
+      - name: 뒤에서 켜고, 또 켜도 하나이고, 끌 수 있다
+        run: |
+          node="$HOME/.dalgrak-helper/node/bin/node"; app="$HOME/.dalgrak-helper/app/bin/dalgrak-helper.mjs"
+          "$node" "$app" launch --quiet
+          "$node" "$app" launch --quiet
+          "$node" "$app" status | grep "켜져 있어요"
+          "$node" "$app" stop
+          "$node" "$app" status | grep "꺼져 있어요"
+      - name: 시험
+        run: npm test
       - name: 다시 실행해도 된다 (업데이트)
         run: cat install/install.sh | bash
   windows:
@@ -37,6 +59,7 @@ jobs:
       DALGRAK_INSTALL_ONLY: "1"
       DALGRAK_OWN_NODE: "1"
       DALGRAK_HELPER_REF: ${{ github.head_ref || github.ref_name }}
+      DALGRAK_SERVER: "http://127.0.0.1:9"
     steps:
       - uses: actions/checkout@v4
       - name: 한 줄 설치처럼 글을 받아 실행 (Windows PowerShell 5.1)
@@ -50,6 +73,38 @@ jobs:
           & "$root\node\node.exe" "$root\app\bin\dalgrak-helper.mjs" help
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (-not (Get-ChildItem (Join-Path $env:USERPROFILE "Desktop") -Filter *.bat)) { Write-Host "no shortcut on Desktop"; exit 1 }
-      - name: 다시 실행해도 된다 (업데이트)
+      - name: dalgrak:// 등록, 함께 켜기는 저절로 켜지지 않는다
         shell: powershell
-        run: Invoke-Expression (Get-Content -Raw -Encoding UTF8 install/install.ps1)
+        run: |
+          $command = (Get-Item "HKCU:\Software\Classes\dalgrak\shell\open\command").GetValue("")
+          Write-Host $command
+          if ($command -notlike "*start.ps1*" -or $command -like "*%*") { Write-Host "bad open command"; exit 1 }
+          if ($null -eq (Get-Item "HKCU:\Software\Classes\dalgrak").GetValue("URL Protocol")) { Write-Host "no URL Protocol"; exit 1 }
+          if (Get-ChildItem ([Environment]::GetFolderPath("Startup")) -Filter *.bat) { Write-Host "autostart must be a choice"; exit 1 }
+      - name: 등록된 명령으로 켜고(주소가 붙어 와도), 또 켜도 하나이고, 끌 수 있다
+        shell: powershell
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA "dalgrak-helper"
+          $app = "$root\app\bin\dalgrak-helper.mjs"
+          $out = & "$root\node\node.exe" $app stop --all
+          powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "$root\start.ps1" "dalgrak://start?-Command=calc"
+          $run = Join-Path $env:USERPROFILE ".config\dalgrak-helper\run.json"
+          for ($i = 0; $i -lt 40; $i++) { if ((Test-Path $run) -and (Get-Content $run -Raw | ConvertFrom-Json).pid) { break }; Start-Sleep -Milliseconds 500 }
+          $first = (Get-Content $run -Raw | ConvertFrom-Json).pid
+          if (-not $first) { Write-Host "did not start"; exit 1 }
+          & "$root\node\node.exe" $app launch --quiet
+          if ((Get-Content $run -Raw | ConvertFrom-Json).pid -ne $first) { Write-Host "two copies"; exit 1 }
+          & "$root\node\node.exe" $app stop
+          if (Get-Process -Id $first -ErrorAction SilentlyContinue) { Write-Host "still running"; exit 1 }
+      - name: 켜는 길의 시험
+        shell: powershell
+        run: |
+          & "$env:LOCALAPPDATA\dalgrak-helper\node\node.exe" --test test/launch.test.mjs test/launchers.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: 켜 둔 채 다시 실행해도 된다 (켜져 있던 것을 끄고 바꾼다)
+        shell: powershell
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA "dalgrak-helper"
+          & "$root\node\node.exe" "$root\app\bin\dalgrak-helper.mjs" launch --quiet
+          Invoke-Expression (Get-Content -Raw -Encoding UTF8 install/install.ps1)
+          if (-not (Test-Path "$root\app\bin\dalgrak-helper.mjs") -or (Test-Path "$root\app.old")) { Write-Host "swap failed"; exit 1 }
