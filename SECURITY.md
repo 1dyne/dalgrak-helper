@@ -43,9 +43,9 @@
 
 - `device.json`: 이 컴퓨터의 무작위 번호(달그락 화면에서 고른 컴퓨터를 기억하는 데만 씁니다. 로그인 수단이 아닙니다).
 - `run.json`, `status.json`, `helper.log`, `inflight.json`: 뒤에서 돌 때 남기는 것. 켜져 있는 프로세스 번호, 지금 상태, 기록(1MB에서 잘라 냅니다), 답하던 일의 번호(말의 내용은 없습니다).
-- 함께 켜기 파일: macOS `~/Library/LaunchAgents/app.dalgrak.helper.plist`, Windows 시작프로그램 폴더의 `달그락 연결 앱.bat`, Linux `~/.config/autostart/dalgrak-helper.desktop`. **내가 고른 때에만 생깁니다.**
+- 함께 켜기 파일: macOS `~/Library/LaunchAgents/app.dalgrak.helper.plist`, Windows 시작프로그램 폴더의 `달그락 연결 앱.bat`, Linux `~/.config/autostart/dalgrak-helper.desktop`. 설치하거나 바로가기로 켤 때 생기고, 달그락 화면이나 `dalgrak-helper autostart off`로 끄면 다시 생기지 않습니다. 웹 페이지가 여는 `dalgrak://`로는 생기지 않습니다. 설치할 때부터 막으려면 `DALGRAK_AUTOSTART=0`.
 - 달그락 화면의 "켜기"를 듣는 등록(`dalgrak://`): Windows `HKCU\Software\Classes\dalgrak`와 설치 폴더의 `start.ps1`, macOS `~/Applications/달그락 켜기.app`, Linux `~/.local/share/applications/dalgrak-helper-start.desktop`. 내 계정에만 등록합니다.
-- 한 줄 설치로 깔았다면 설치 폴더(`~/.dalgrak-helper`, Windows는 `%LOCALAPPDATA%\dalgrak-helper`)에 Node.js와 이 앱, 어디서 받았는지 적은 `install.json`.
+- 한 줄 설치나 `npx`(`--once` 없이)로 깔았다면 설치 폴더(`~/.dalgrak-helper`, Windows는 `%LOCALAPPDATA%\dalgrak-helper`)에 Node.js와 이 앱, 어디서 받았는지 적은 `install.json`.
 
 지우기: `dalgrak-helper uninstall`이 함께 켜기, `dalgrak://` 등록, 바로가기, 로그인 증표, 위 폴더와 설치 폴더를 지웁니다(서버 쪽 증표도 끊습니다). 작업 폴더(`~/Dalgrak`)는 남깁니다. 로그인만 끊으려면 `dalgrak-helper logout`.
 
@@ -224,7 +224,7 @@
 - **이 앱을 믿는다는 것은 이 저장소의 코드를 믿는다는 것입니다.** 버전을 정해 두고 쓰세요(아래). 이름 뒤에 버전을 붙이지 않은 명령은 그때의 최신 코드를 받아 실행합니다.
 - **달그락 서버가 보낸 말로 내 AI가 움직입니다.** 서버가 뚫리면 내 구독으로 엉뚱한 대화를 시킬 수 있습니다. 코딩 권한을 켜지 않았다면 할 수 있는 일은 달그락 도구와 웹 검색으로 묶여 있고, 내 컴퓨터의 파일과 명령에는 닿지 못합니다. 코딩 권한을 켰다면 서버가 보낸 말이 작업 폴더 안의 코드 작업을 시킬 수 있습니다(위 "코드 작업"의 울타리 안에서). 화면에서 허락하는 길을 켜 두었다면 사람 확인도 가짜로 통과시킬 수 있습니다(`DALGRAK_WEB_APPROVAL=off`로 막습니다). 펌웨어 만들기를 켰다면 서버가 소스를 보내 컴파일을 시킬 수 있습니다(허용한 코어의 컴파일러로만, 임시 폴더 안에서. 아래 "펌웨어 만들기" 참고).
 - **바깥 글이 AI를 속일 수 있습니다.** 그래서 검색에서 찾은 페이지를 직접 여는 기능은 기본으로 꺼 두었습니다(`dalgrak-helper web on`으로 켭니다).
-- **공용 컴퓨터에서는 쓰고 나서 반드시 `logout` 하세요.** 함께 켜기도 켜지 마세요. 그 컴퓨터의 같은 사용자 계정으로 들어온 다른 사람이 내 달그락과 AI 구독을 쓰게 됩니다.
+- **공용 컴퓨터에서는 쓰고 나서 반드시 `logout` 하세요.** 함께 켜기도 꺼 두세요(설치하면 켜집니다). 그 컴퓨터의 같은 사용자 계정으로 들어온 다른 사람이 내 달그락과 AI 구독을 쓰게 됩니다.
 
 ## 버전을 정해 쓰기
 

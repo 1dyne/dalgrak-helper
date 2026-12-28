@@ -19,6 +19,7 @@ import { sandboxAvailable } from "../src/guard.mjs";
 import { workRoot } from "../src/workspace.mjs";
 import * as shape3d from "../src/shape3d.mjs";
 import { autostartOn, homeName, homeOf } from "../src/home.mjs";
+import { autostartByDefault, fromNpx, noteAutostart, settle } from "../src/settle.mjs";
 import { stopAll } from "../src/old-runs.mjs";
 import { makeWishes } from "../src/wishes.mjs";
 
@@ -32,7 +33,8 @@ const LINK_TEXT = { connected: "연결됨", reconnecting: "다시 연결 중", s
 const HELP = `${APP_NAME} ${version}
 내 컴퓨터에서 돌면서, 내 ChatGPT 요금제나 Claude 구독으로 달그락 대장간 대화를 이어줘요.
 
-  dalgrak-helper                   연결이 없으면 로그인하고, 바로 시작해요 (이 창에서)
+  dalgrak-helper                   연결이 없으면 로그인하고, 바로 시작해요 (이 창에서. npx로 켜면 한 번 설치하고 뒤에서 켜요)
+  dalgrak-helper --once            npx로 켤 때 설치하지 않고 이번만 이 창에서 켜요
   dalgrak-helper launch            창 없이 뒤에서 켜요. 바탕화면 바로가기와 달그락 화면의 "켜기"가 하는 일이에요
   dalgrak-helper status            지금 연결 상태를 보여줘요
   dalgrak-helper models            쓸 수 있는 모델을 보여줘요 (ChatGPT 요금제, Claude Code)
@@ -42,7 +44,7 @@ const HELP = `${APP_NAME} ${version}
   dalgrak-helper engine <responses|codex>
                                    답을 만드는 방식을 정해요. codex는 내 컴퓨터에서 코드·파일 작업을 해요
   dalgrak-helper install-shortcut  바탕화면에 두 번 눌러 켜는 바로가기를 만들어요
-  dalgrak-helper autostart <on|off> 컴퓨터를 켤 때 창 없이 함께 켜지게 하거나 꺼요 (기본: 꺼짐)
+  dalgrak-helper autostart <on|off> 컴퓨터를 켤 때 창 없이 함께 켜지게 하거나 꺼요 (설치하면 켜짐)
   dalgrak-helper stop [--all]      돌고 있는 연결 앱을 꺼요. --all은 옛 버전으로 켠 것까지 모두 꺼요
   dalgrak-helper update <on|off|now> 새 버전으로 스스로 바꿀지 (기본: 켜짐. 설치 파일로 깐 경우에만 바꿔요)
   dalgrak-helper uninstall         함께 켜기·바로가기·로그인 정보·설치 폴더를 지워요 (만든 프로젝트 파일은 남겨요)
@@ -137,6 +139,7 @@ async function main() {
     if (argument !== "on" && argument !== "off") throw new Error("이렇게 써주세요: dalgrak-helper autostart on 또는 dalgrak-helper autostart off");
     const file = autostartFile({ logDir: configDir() });
     // 켤 때의 파일만 둔다. 지금 켜는 일은 launch가 따로 한다(맥도 launchd에 바로 올리지 않는다: 올리면 두 번 켜진다).
+    noteAutostart(argument === "on");
     if (argument === "on") { say(`컴퓨터를 켤 때 함께 켜지게 했어요: ${writeFile(file)}\n끄려면: dalgrak-helper autostart off`); }
     else say(removeFile(file) ? "함께 켜지지 않게 했어요." : "함께 켜지게 해 둔 것이 없어요.");
     return;
@@ -256,6 +259,13 @@ async function main() {
     return;
   }
   if (command !== "start") { say(HELP); process.exitCode = 1; return; }
+  // npx로 켰다: 한 번만 하면 되게 설치해 두고 뒤에서 켠다. 이번만 쓰려면 --once
+  if (!argv.includes("--child") && !background && !argv.includes("--once") && fromNpx()) {
+    say("다음부터 터미널 없이 쓰게 설치하고 있어요.");
+    const installed = settle();
+    if (installed && spawnSync(process.execPath, [installed, "launch", ...(noCompile ? ["--no-compile"] : [])], { stdio: "inherit" }).status === 0) return;
+    say("설치하지 못해 이번에는 이 창에서 켜요. 이 창은 닫지 말고 켜 두세요.\n");
+  }
   if (!argv.includes("--child")) return supervise(argv);
   calmConsole();
   const log = (line) => say(`[${new Date().toLocaleTimeString()}] ${line}`);
@@ -275,7 +285,7 @@ async function main() {
   const onWish = makeWishes({
     log, loginChatgpt: () => openai.login({ print: log }),
     loginClaude: async () => { loginAsk?.abort(); await claudeLogin({ stdio: background ? "ignore" : "inherit" }); forgetClaude(); },
-    autostart: (on) => { const file = autostartFile({ logDir: configDir() }); if (on) writeFile(file); else removeFile(file); },
+    autostart: (on) => { noteAutostart(on); const file = autostartFile({ logDir: configDir() }); if (on) writeFile(file); else removeFile(file); },
     stop: async () => quit()
   });
   const onLink = (link, state) => { const before = readStatus(); if (before?.link !== link || before?.state !== state) writeStatus({ link, state, version, background }); linked = link === "connected"; if (linked) { const changed = confirmUpdate({ version }); if (changed) log(`${changed.from}에서 ${changed.to}로 바뀌었어요.`); } };
@@ -385,6 +395,7 @@ const pauseIfWindow = async () => {
  * 첫 로그인이 필요하면 뒤에서 켜진 것이 브라우저를 연다.
  */
 async function launch(argv) {
+  if (autostartByDefault({ file: autostartFile({ logDir: configDir() }) }) && !argv.includes("--quiet")) say("이제 컴퓨터를 켜면 저절로 이어져요. 끄려면 달그락 화면의 설정에서 ‘컴퓨터를 켤 때 함께 켜기’를 풀어 주세요.");
   const other = running();
   if (other) { if (!argv.includes("--quiet")) { showRunning(other); await pauseIfWindow(); } return; }
   if (startBackground()) {

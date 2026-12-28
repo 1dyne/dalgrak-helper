@@ -9,7 +9,7 @@
 #   3. 켜는 길 두 가지를 만들어요: 달그락 화면의 "켜기"(dalgrak:// 주소, 내 계정에만 등록)와 바탕화면 바로가기.
 #   4. Claude Code가 없으면 공식 설치 스크립트(claude.ai/install.ps1)로 받아요. 건너뛰려면 DALGRAK_SKIP_CLAUDE=1
 #   5. 지금 뒤에서 켜요. 이 창은 닫아도 돼요. 예전처럼 창으로 켜려면 DALGRAK_WINDOW=1
-#      컴퓨터를 켤 때 함께 켜기는 저절로 켜지 않아요. 여럿이 쓰는 컴퓨터일 수 있어요. 달그락 화면에서 골라요 (여기서 바로 켜려면 DALGRAK_AUTOSTART=1).
+#      컴퓨터를 켤 때 함께 켜지게 해요. 끄는 곳은 달그락 화면(설정 → AI 연결). 한 번 끄면 다시 켜지 않아요. 처음부터 막으려면 DALGRAK_AUTOSTART=0.
 # 지우려면 %LOCALAPPDATA%\dalgrak-helper 안의 "달그락 지우기"를 두 번 누르거나, dalgrak-helper uninstall 을 실행해요.
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -98,7 +98,7 @@ try {
   Invoke-Helper $node $app register-url
   Invoke-Helper $node $app install-shortcut
   if ($script:helperCode -ne 0) { Write-Host "바로가기는 만들지 못했어요. 달그락 화면의 '켜기'로 켜 주세요." }
-  # 함께 켜기를 이미 골라 둔 컴퓨터면 새 버전에 맞게 파일만 다시 써요. 고르지 않았으면 켜지 않아요.
+  # 함께 켜기를 이미 골라 둔 컴퓨터면 새 버전에 맞게 파일만 다시 써요. 처음이면 아래에서 켤 때 함께 만들어요.
   $startup = [Environment]::GetFolderPath("Startup")
   if ($env:DALGRAK_AUTOSTART -eq "1" -or ($startup -and (Test-Path (Join-Path $startup "달그락 연결 앱.bat")))) { Invoke-Helper $node $app autostart on }
 }
@@ -129,7 +129,7 @@ if ($env:DALGRAK_WINDOW -ne "1") {
   Invoke-Helper $node $app launch --quiet
   if ($script:helperCode -eq 0) {
     Write-Host ""
-    Write-Host "5/5 다 됐어요. 이 창은 닫아도 돼요."
+    Write-Host "5/5 다 됐어요. 이 창은 닫아도 돼요. 다음부터는 컴퓨터를 켜면 저절로 이어져요."
     Write-Host "브라우저에 달그락 화면이 열리면 '연결 허용'을 눌러 주세요."
     return
   }

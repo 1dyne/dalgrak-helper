@@ -218,7 +218,7 @@ async function realInstall({ next = null, nextBin = null } = {}) {
   writeFileSync(join(config, "dalgrak.json"), JSON.stringify({ server: url, client_id: "c", token_endpoint: `${url}/token`, access_token: "t", refresh_token: "r", expires_in: 86400, saved_at: new Date().toISOString() }));
   const env = { PATH: `${tools}:${process.env.PATH}`, HOME: home, DALGRAK_HELPER_HOME: config, DALGRAK_KEYCHAIN: "off", DALGRAK_DEVICE_NAME: "시험 컴퓨터", DALGRAK_UPDATE_RAW: url, DALGRAK_UPDATE_CODELOAD: url };
   const bin = join(root, "app", "bin", "dalgrak-helper.mjs");
-  const run = (args, more = {}) => new Promise((resolve) => { let out = ""; const child = spawn(process.execPath, [bin, ...args], { env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"] }); child.stdout.on("data", (c) => { out += c; }); child.stderr.on("data", (c) => { out += c; }); child.on("close", (code) => resolve({ code, out })); });
+  const run = (args, more = {}, from = bin) => new Promise((resolve) => { let out = ""; const child = spawn(process.execPath, [from, ...args], { env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"] }); child.stdout.on("data", (c) => { out += c; }); child.stderr.on("data", (c) => { out += c; }); child.on("close", (code) => resolve({ code, out })); });
   const state = (name) => { try { return JSON.parse(readFileSync(join(config, name), "utf8")); } catch { return null; } };
   const log = () => { try { return readFileSync(join(config, "helper.log"), "utf8"); } catch { return ""; } };
   return { root, home, run, state, log, hellos, wishes, version: () => JSON.parse(readFileSync(join(root, "app", "package.json"), "utf8")).version, close: async () => { await run(["stop"]); await new Promise((r) => setTimeout(r, 300)); server.closeAllConnections(); server.close(); } };
@@ -231,17 +231,19 @@ test("바로가기로 켜면 창 없이 켜져 이어지고, 또 켜도 하나�
     const first = await pc.run(["launch"]);
     assert.equal(first.code, 0, first.out); assert.match(first.out, /켰어요\. 이 창은 닫아도 돼요/);
     const hello = await until(() => pc.hellos.find((h) => h.home));
-    assert.equal(hello.home.name, "시험 컴퓨터"); assert.equal(hello.home.installed, true); assert.equal(hello.home.autostart, false); assert.equal(hello.home.ai, "ok");
+    assert.equal(hello.home.name, "시험 컴퓨터"); assert.equal(hello.home.installed, true); assert.equal(hello.home.autostart, true); assert.equal(hello.home.ai, "ok");
     const pid = pc.state("run.json").pid;
     // dalgrak:// 가 하는 일과 바로가기를 한꺼번에 여러 번: 모두 조용히 끝난다
     const again = await Promise.all([pc.run(["start"], { DALGRAK_BACKGROUND: "1" }), pc.run(["start"], { DALGRAK_BACKGROUND: "1" }), pc.run(["launch", "--quiet"])]);
     assert.deepEqual(again.map((r) => r.code), [0, 0, 0]);
     assert.equal(pc.state("run.json").pid, pid);
     assert.equal(new Set(pc.hellos.filter((h) => h.device).map((h) => h.device.id)).size, 1);
-    // 함께 켜기: 처음에는 꺼져 있고, 화면에서 고르면 파일이 생긴다
+    // 함께 켜기: 바로가기로 켜면 저절로 켜져 있고, 화면에서 끄면 바로가기로 다시 켜도 생기지 않는다
     const auto = join(pc.home, ".config", "autostart", "dalgrak-helper.desktop");
     if (process.platform === "linux") {
-      assert.equal(existsSync(auto), false);
+      assert.equal(existsSync(auto), true);
+      pc.wishes.push({ id: "w0", kind: "autostart_off" }); await until(() => pc.hellos.at(-1).home?.autostart === false);
+      await pc.run(["launch", "--quiet"]); assert.equal(existsSync(auto), false);
       pc.wishes.push({ id: "w1", kind: "autostart_on" }); await until(() => pc.hellos.at(-1).home?.autostart === true);
       assert.match(readFileSync(auto, "utf8"), /DALGRAK_BACKGROUND=1 .*dalgrak-helper\.mjs" start/);
       pc.wishes.push({ id: "w1b", kind: "autostart_off" }); await until(() => pc.hellos.at(-1).home?.autostart === false);
@@ -250,6 +252,24 @@ test("바로가기로 켜면 창 없이 켜져 이어지고, 또 켜도 하나�
     pc.wishes.push({ id: "w2", kind: "stop" });
     await until(() => pc.hellos.at(-1).home?.bye === true);
     await until(() => !pc.state("run.json")?.pid);
+  } finally { await pc.close(); }
+});
+
+test("화면의 '켜기'(dalgrak://)로는 함께 켜기가 생기지 않는다", { ...real, skip: process.platform !== "linux" }, async () => {
+  const pc = await realInstall();
+  try { void pc.run(["start"], { DALGRAK_BACKGROUND: "1" }); const hello = await until(() => pc.hellos.find((h) => h.home)); assert.equal(hello.home.autostart, false); assert.equal(existsSync(join(pc.home, ".config", "autostart", "dalgrak-helper.desktop")), false); } finally { await pc.close(); }
+});
+
+test("npx로 한 번 켜면 설치 폴더로 옮겨 뒤에서 켜지고, 다음부터 함께 켜진다", { ...real, skip: process.platform !== "linux" }, async () => {
+  const pc = await realInstall(); const npx = join(pc.home, ".npm", "_npx", "a1", "node_modules", "dalgrak-helper"); const root = join(pc.home, ".dalgrak-helper");
+  try {
+    for (const part of ["bin", "src", "assets", "package.json"]) cpSync(join(REPO, part), join(npx, part), { recursive: true });
+    const first = await pc.run([], {}, join(npx, "bin", "dalgrak-helper.mjs"));
+    assert.equal(first.code, 0, first.out); assert.match(first.out, /켰어요\. 이 창은 닫아도 돼요/);
+    const hello = await until(() => pc.hellos.find((h) => h.home)); assert.equal(hello.home.installed, true); assert.equal(hello.home.autostart, true);
+    assert.ok(existsSync(join(root, "install.json"))); assert.ok(!existsSync(join(root, "app.old")));
+    assert.match(readFileSync(join(pc.home, ".config", "autostart", "dalgrak-helper.desktop"), "utf8"), /\.dalgrak-helper\/app\/bin/);
+    const again = await pc.run([], {}, join(npx, "bin", "dalgrak-helper.mjs")); assert.equal(again.code, 0, again.out);
   } finally { await pc.close(); }
 });
 
