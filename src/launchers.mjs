@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, join, win32 } from "node:path";
+import { dirname, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // 터미널 명령을 치지 않고 켜는 길: 바탕화면 바로가기와, 컴퓨터를 켤 때 함께 켜기.
@@ -60,7 +60,7 @@ if (-not $k::SetConsoleMode($h, ($m -band (-bnot [uint32]0x40)) -bor [uint32]0x8
   try { return spawnSyncImpl("powershell", encoded(script), { stdio: ["inherit", "ignore", "ignore"], timeout: 20_000 }).status === 0; } catch { return false; }
 }
 
-const here = (platform) => (platform === "win32" ? win32.join : join);
+const here = (platform) => (platform === "win32" ? win32.join : posix.join);
 const q = (text) => `"${String(text).replace(/"/g, '\\"')}"`;
 const xml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -98,7 +98,7 @@ Terminal=true
 /** 창 없이 뒤에서 돌 때 프로그램을 찾을 길. launchd는 /usr/bin:/bin만 줘서 claude·codex를 못 찾는다 */
 export function backgroundPath({ platform = process.platform, home = homedir(), node = process.execPath, env = process.env } = {}) {
   if (platform === "win32") return env.PATH ?? env.Path ?? "";
-  const dirs = [dirname(node), join(home, ".local", "bin"), join(home, ".claude", "local"), join(home, ".npm-global", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+  const dirs = [dirname(node), posix.join(home, ".local", "bin"), posix.join(home, ".claude", "local"), posix.join(home, ".npm-global", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
   return [...new Set(dirs)].join(":");
 }
 
@@ -112,7 +112,7 @@ export const hiddenStartScript = ({ node, bin }) => `$env:DALGRAK_BACKGROUND='1'
  * 윈도우: 시작프로그램 폴더의 .bat이 PowerShell로 창 없이 띄운다. 죽으면 안쪽 감시자(bin의 supervise)가 다시 켠다.
  * @returns {{ path: string, content: string, mode: number }}
  */
-export function autostartFile({ platform = process.platform, home = homedir(), node = process.execPath, bin = binPath(), env = process.env, logDir = join(home, ".config", "dalgrak-helper") } = {}) {
+export function autostartFile({ platform = process.platform, home = homedir(), node = process.execPath, bin = binPath(), env = process.env, logDir = here(platform)(home, ".config", "dalgrak-helper") } = {}) {
   const j = here(platform);
   if (platform === "darwin") {
     return { path: j(home, "Library", "LaunchAgents", `${LABEL}.plist`), mode: 0o644, content: `<?xml version="1.0" encoding="UTF-8"?>
@@ -197,8 +197,8 @@ export function urlScheme({ platform = process.platform, home = homedir(), node 
   }
   if (platform === "darwin") {
     // 맥은 .app만 주소를 받을 수 있다. 맥에 들어 있는 osacompile로 아주 작은 앱을 만든다. 주소(theURL)는 받기만 하고 쓰지 않는다.
-    const app = join(home, "Applications", "달그락 켜기.app");
-    const plist = join(app, "Contents", "Info.plist");
+    const app = j(home, "Applications", "달그락 켜기.app");
+    const plist = j(app, "Contents", "Info.plist");
     const start = `do shell script ${osa(`DALGRAK_BACKGROUND=1 PATH=${shq(backgroundPath({ platform, home, node, env }))} nohup ${shq(node)} ${shq(bin)} start >/dev/null 2>&1 &`)}`;
     const lines = ["on run", start, "end run", "on open location theURL", start, "end open location"];
     return {
@@ -216,9 +216,9 @@ export function urlScheme({ platform = process.platform, home = homedir(), node 
     };
   }
   const name = "dalgrak-helper-start.desktop";
-  const dir = join(env.XDG_DATA_HOME || join(home, ".local", "share"), "applications");
+  const dir = j(env.XDG_DATA_HOME || j(home, ".local", "share"), "applications");
   return {
-    files: [{ path: join(dir, name), mode: 0o644, content: `[Desktop Entry]
+    files: [{ path: j(dir, name), mode: 0o644, content: `[Desktop Entry]
 Type=Application
 Name=${APP_NAME} 켜기
 Exec=env DALGRAK_BACKGROUND=1 ${q(node)} ${q(bin)} start
@@ -227,7 +227,7 @@ NoDisplay=true
 MimeType=x-scheme-handler/${URL_SCHEME};
 ` }],
     on: [["xdg-mime", "default", name, `x-scheme-handler/${URL_SCHEME}`]],
-    off: [], remove: [join(dir, name)], check: join(dir, name)
+    off: [], remove: [j(dir, name)], check: j(dir, name)
   };
 }
 
