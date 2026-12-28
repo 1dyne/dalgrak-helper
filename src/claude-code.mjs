@@ -292,7 +292,7 @@ async function runOnce({ args, cwd, stdin, env = process.env, toolTitles, onDelt
 
 const benchServer = (bin, env) => ({ type: "stdio", command: process.execPath, args: [bin ?? binPath(), "bench-mcp"], env });
 /** 물음에 먼저 답하는 턴에서, 파일과 명령을 쓰는 길 */
-export const TALK_RULE = (tool) => `이 컴퓨터의 파일을 읽거나 고치기, 명령 실행, 펌웨어 컴파일, 보드에 올리기, 시리얼 읽기도 할 수 있어요. 그 일이 이번 말에 정말 필요하면, 지금 답할 수 있는 말을 먼저 한 뒤 ${tool}를 불러요. 부르고 나면 폴더가 열린 채로 이어서 해요. 할 수 없다고 말하지 않아요. 물음에 답하는 데 필요하지 않으면 부르지 않아요.`;
+export const TALK_RULE = (tool) => `이 컴퓨터의 파일을 읽거나 고치기, 명령 실행, 펌웨어 컴파일, 보드에 올리기, 시리얼 읽기도 할 수 있어요. 그 일이 이번 말에 정말 필요하면, 지금 확실히 아는 것과 무엇을 확인하는지만 두 문장 안으로 먼저 말한 뒤 ${tool}를 불러요. 나머지 설명은 확인한 뒤에 한 번만 해요. 부르고 나면 폴더가 열린 채로 이어서 해요. 할 수 없다고 말하지 않아요. 물음에 답하는 데 필요하지 않으면 부르지 않아요.`;
 
 /**
  * Claude Code로 한 턴을 한다. 끝난 답의 글을 돌려준다.
