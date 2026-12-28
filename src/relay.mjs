@@ -9,6 +9,7 @@ import { checkHealth } from "./health.mjs";
 import { runCodexTurn } from "./codex.mjs";
 import { CLAUDE_MODELS, claudeAvailable, isClaudeModel, rememberAnswer, runClaudeTurn, TALK_RULE } from "./claude-code.mjs";
 import { codingSetting, setCoding } from "./approvals.mjs";
+import { createEar } from "./ear.mjs";
 import { openCoding } from "./coding.mjs";
 import { acquire, holder, tryAcquire } from "./locks.mjs";
 import { createMailbox, removeMailbox, serveMailbox } from "./mailbox.mjs";
@@ -92,7 +93,7 @@ export async function handOver(job, args, call = dalgrak.call) {
  * 서버가 '지금 상황'(job.now)을 함께 넘긴 사람의 말은 물음에 먼저 답한다: 설계를 내려놓거나 폴더를 훑지 않고 AI를 바로 부르고,
  * AI가 파일이나 명령이 필요하다고 할 때(open_workspace) 담당 달그락에게 넘기고(handOver), 넘길 수 없으면 그때 폴더를 열어 이어서 한다.
  */
-export async function answer({ job, context, version, onDelta, onStatus, onActivity = () => {}, onApproval = () => {}, log = () => {}, which = engine(), codexTurn = runCodexTurn, responsesTurn = runTurn, claudeTurn = runClaudeTurn, open = openCoding, hand = handOver, benchBin, signal }) {
+export async function answer({ job, context, version, onDelta, onStatus, onActivity = () => {}, onApproval = () => {}, log = () => {}, which = engine(), codexTurn = runCodexTurn, responsesTurn = runTurn, claudeTurn = runClaudeTurn, open = openCoding, hand = handOver, benchBin, signal, ear = null }) {
   const model = context.models.some((m) => m.slug === job.model) ? job.model : context.model;
   if (!model) throw new TurnError("no_models", "그 컴퓨터에 답할 AI가 아직 없어요. Claude에 로그인하거나 ChatGPT를 연결해 주세요.");
   let instructions = buildInstructions({ serverInstructions: context.serverInstructions, guide: context.guide, job });
@@ -102,8 +103,8 @@ export async function answer({ job, context, version, onDelta, onStatus, onActiv
   const canCode = Boolean(job.projectId && (claude || which === "codex"));
   const openArgs = { job, engine: claude ? "claude" : "codex", onStatus, onApproval, tools: context.tools, log };
   const openNow = () => openFolder({ open, args: openArgs, job, log, onStatus, signal });
-  const claudeBase = { model, server: dalgrak.server(), getDalgrakToken: dalgrak.accessToken, toolTitles: new Map(context.tools.map((t) => [t.name, t.title ?? t.name])), onDelta, onStatus, signal };
-  const shared = { model, instructions, getToken: openai.accessToken, callTool: (name, args) => dalgrak.mcp.callTool(name, args, job), onDelta, onStatus, signal };
+  const claudeBase = { model, server: dalgrak.server(), getDalgrakToken: dalgrak.accessToken, toolTitles: new Map(context.tools.map((t) => [t.name, t.title ?? t.name])), onDelta, onStatus, signal, ear };
+  const shared = { model, instructions, getToken: openai.accessToken, callTool: (name, args) => dalgrak.mcp.callTool(name, args, job), onDelta, onStatus, signal, ear };
 
   let coding = null; let offNote = ""; let first = "";
   try {
@@ -218,7 +219,7 @@ const takes = (job, feature) => Array.isArray(job?.features) && job.features.inc
 export const QUIET_MS = 4 * 60_000;
 export const QUIET_CHECK_MS = 30_000;
 
-export async function handle(job, context, log, { answerImpl = answer, send = report, quietMs = QUIET_MS, checkMs = QUIET_CHECK_MS, flushMs = 350, signal } = {}) {
+export async function handle(job, context, log, { answerImpl = answer, send = report, quietMs = QUIET_MS, checkMs = QUIET_CHECK_MS, flushMs = 350, signal, ear = null } = {}) {
   let pending = [];
   let flushing = Promise.resolve();
   let lastNews = Date.now();
@@ -234,11 +235,12 @@ export async function handle(job, context, log, { answerImpl = answer, send = re
     if (pending.length >= 40 || (event.type === "delta" && !spoke)) void flush();
     if (event.type === "delta") spoke = true;
   };
+  ear?.told((id) => { push({ type: "heard", id }); void flush(); });
   // 조용한 동안의 소식. 사람의 대답을 기다리는 동안에는 보내지 않는다(화면의 "확인을 기다리고 있어요"를 지우지 않게).
   const beat = { heartbeatMs: checkMs, say: (text) => { if (!waiting && Date.now() - lastNews >= quietMs) push({ type: "status", text }); } };
   try {
     const text = await withHeartbeat(beat, (m) => `아직 하고 있어요 (${m}분째). 오래 걸리는 일이에요.`, answerImpl({
-      job, context, version: context.version, log, signal,
+      job, context, version: context.version, log, signal, ear,
       onDelta: (delta) => push({ type: "delta", text: delta }),
       onStatus: (status) => push({ type: "status", text: status.slice(0, 200) }),
       // 무엇을 실행했고 어떤 파일이 바뀌었는지. 서버가 받는다고 알려 준 경우에만 사건으로 보낸다(그때는 답의 끝에 글로 붙이지 않는다).
@@ -289,7 +291,7 @@ export function helloOf({ context, version, features = [], account = openai.acco
     ...(device && Array.isArray(features) && features.includes("device") ? { device } : {}),
     // 여러 일을 함께 할 수 있다: 사람의 말 한 자리는 늘 비워 두고, 뒤에서 하는 일은 여기 적은 수까지. running은 지금 맡고 있는 일들이다
     // (서버가 끊긴 일을 알아본다). 이것도 서버가 받는다고 한 뒤부터만 싣는다.
-    ...(Array.isArray(features) && features.includes("lanes") ? { lanes: { background: BACKGROUND_LANES, running: running.slice(0, 12) } } : {}),
+    ...(Array.isArray(features) && features.includes("lanes") ? { lanes: { background: BACKGROUND_LANES, running: running.slice(0, 12), ...(features.includes("say") ? { say: true } : {}) } } : {}),
     // 연결 앱의 상태 한 가지(health.mjs): ok · login · updating. 화면의 작은 표시가 이것을 읽는다.
     ...(state && Array.isArray(features) && features.includes("state") ? { state } : {}),
     // 이 컴퓨터(home.mjs): 여러 대 가운데 고를 수 있게 하는 이름, 함께 켜기와 AI 로그인의 상태.
@@ -381,6 +383,9 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
   // 다른 컴퓨터의 연결 앱이 일을 맡고 있어 이쪽은 기다리는 중인가
   let waiting = false;
   const lanes = createLanes({ log });
+  // 일마다의 귀: 하위 달그락이 일하는 도중에 사람이 그 채팅에 직접 한 말을 받는다(ear.mjs)
+  const ears = new Map();
+  const listenFor = (says) => { for (const say of Array.isArray(says) ? says : []) ears.get(say?.jobId)?.push(say); };
   // 이 앱을 끄거나 로그인이 풀려 고리를 나갈 때, 함께 돌던 일들에게도 멈추라고 알린다.
   const stop = new AbortController();
   const quit = () => stop.abort();
@@ -425,7 +430,8 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
     // 서버의 도구나 규칙이 바뀌었을 수 있으니 가끔 다시 읽는다. 함께 할 때는 답을 기다리게 하지 않고 옆에서 읽는다.
     if (Date.now() - preparedAt > 30 * 60_000) { if (together) void refresh(); else await refresh(); }
     log(`${job.background ? `뒤에서 할 일${job.card?.title ? ` 「${job.card.title}」` : ""}` : "새 메시지"} (${job.projectName ?? "새 프로젝트"})`);
-    if (together) { const now = context; lanes.add(job, () => talkWork(job, now, { signal: stop.signal })); }
+    if (together) { const now = context; const ear = (job.background || job.direct) && takes(job, "say") ? createEar() : null; if (ear) ears.set(job.id, ear);
+      lanes.add(job, () => talkWork(job, now, { signal: stop.signal, ...(ear ? { ear } : {}) }).finally(() => ears.delete(job.id))); }
     else await talkWork(job, context);
   };
   // 사람이 화면에서 누른 부탁. 기다리지 않는다(묻는 동안에도 말에 답한다). 끝나면 상태를 다시 본다.
@@ -456,7 +462,7 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
         if (failures) log("다시 연결됐어요.");
         failures = 0; greeted = true;
         onLink("connected", health.state);
-        const { job, account, features: offered, standby, wish } = await response.json();
+        const { job, account, features: offered, standby, wish, says } = await response.json();
         features = Array.isArray(offered) ? offered : [];
         Object.assign(session, { device, features }); // 컴파일 고리도 같은 이름표를 쓴다
         setWebAsk(features.includes("approval_web"));
@@ -468,6 +474,7 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
         // 어느 달그락 계정에 붙어 있는지 한 번 알려 준다. 브라우저의 계정과 다르면 화면에는 꺼진 것으로 보인다.
         if (account && account !== announced) { announced = account; log(`달그락 계정: ${account} · 브라우저에서 다른 계정으로 로그인했다면 화면에 연결이 보이지 않아요. 그때는 'dalgrak-helper logout' 뒤에 다시 켜 주세요.`); }
         wishFor(wish);
+        listenFor(says);
         if (job) { await take(job); continue; }
         // 한가할 때만 새 버전을 본다: 맡은 일이 하나도 없고, 펌웨어를 만드는 중도 아닐 때. 바꿨으면 화면에 "업데이트 중"을 알리고 다시 켠다.
         const news = updater && !lanes.size() && !busyImpl() ? await updater().catch(() => null) : null;

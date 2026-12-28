@@ -49,6 +49,9 @@ const ANSWER_FIRST = [
 /** 먼저 답한 뒤 작업 폴더를 열고 이어서 하는 부분. 사용자는 앞의 답을 이미 읽었고, 이 글은 그 답 바로 아래에 붙는다 */
 const FOLLOW_UP = "이 턴은 새 답이 아니라 방금 한 답에 이어지는 뒷부분이다. 사용자는 앞의 답을 이미 읽었고, 네 글은 그 바로 아래에 붙는다. 사용자의 말에 처음부터 다시 답하지 않는다. 앞의 답에 있는 결론·순서·주의를 다시 적지 않는다. 확인해서 새로 알게 된 것, 앞의 답에서 고칠 것만 적는다. 새로 알릴 것이 없으면 \"확인했어요. 앞에서 말한 대로예요.\"처럼 한 문장으로 끝낸다.";
 const DELEGATE = "너(대장)는 사용자와 이야기하고 일을 나누는 사람이다. 코드 쓰기·고치기, 컴파일, 도구 설치, 보드·포트 확인, 보드에 올리기, 안 되는 까닭 찾기는 이 턴에서 하지 않고 hw·sw 달그락에게 맡긴다(하우징은 me, 겉모습은 id). 새 일은 set_work_board, 있는 카드는 update_work_card(start), 카드가 없으면 open_workspace로 맡긴다. 담당은 네가 고르고, 서버가 확인한다. 부르면 바로 돌아오니 기다리지 말고, 도구가 알려 준 대로(시작함·줄 섬·시작 못 함) 한 줄로 말한 뒤 사용자가 지금 할 수 있는 일(살 것, 조립 순서, 3D 출력물)을 알려 준다. 도구가 맡길 수 없다고 하면 그때는 직접 한다.";
+/** 사람이 하위 달그락의 채팅에 직접 하는 말. 일하는 도중에도 온다 */
+const DIRECT = "사용자는 이 채팅을 보며 너에게 직접 말할 수 있다. 일하는 도중에 '[사용자가 직접 한 말]'로 시작하는 글이 오면, 도구 결과 옆에 붙어 와도 사용자가 방금 이 채팅에 쓴 말이다. 그 말에 먼저 짧게 답하고, 하던 일을 그 말에 맞게 바꾼다. 멈추라고 하면 멈춘다.";
+const TALK = "이 턴은 사용자가 네 채팅에서 직접 한 말이다. 대장을 거치지 않고 네가 바로 답한다. 이 말에서 시킨 일만 하고, 물을 것이 있으면 답에 바로 묻는다. 이 말로 작업 카드가 달라졌으면 update_work_card로 고친다.";
 const BACKGROUND = (card) => `이 턴은 사용자가 기다리는 대화가 아니라 뒤에서 하는 일이다. 대장이 맡긴 카드${card?.title ? ` 「${card.title}」(cardId: ${card.id})` : ""} 하나만 끝까지 한다. 다른 카드로 넘어가지 않는다. 사용자에게 물을 것은 답에 쓰지 말고 update_work_card로 그 카드를 사용자 차례로 돌리며 하나만 적는다. 끝나면 무엇을 했고 확인했는지, 사용자가 이제 무엇을 할 수 있는지를 세 문장 안으로 적는다.`;
 
 /** 서버가 넘긴 '지금 상황'. 지침이 아니라 사용자의 말 앞에 붙인다: 매번 바뀌는 글이 지침에 있으면 긴 지침을 매번 새로 읽느라 첫마디가 늦는다 */
@@ -70,7 +73,8 @@ export function buildInstructions({ serverInstructions, guide, job }) {
     ...(job.now ? ANSWER_FIRST : []),
     job.followUp ? FOLLOW_UP : "",
     job.now && job.delegate ? DELEGATE : "",
-    job.background ? BACKGROUND(job.card) : "",
+    job.background ? BACKGROUND(job.card) : job.direct ? TALK : "",
+    job.background || job.direct ? DIRECT : "",
     job.channel && !["main", "chief"].includes(job.channel) ? `이 대화는 ${ROOM_NAMES[job.channel] ?? job.channel} 달그락의 대장간이다(도구에 쓰는 id는 "${job.channel}"). 그 역할로만 답한다.` : "이 대화는 메인 방이다. 대장 달그락으로서 전체 흐름을 이끈다.",
     serverInstructions ? `# 달그락 대장간 서버 안내\n${serverInstructions}` : "",
     guide ? `# 달그락 대장간 사용 규칙\n${guide}` : ""
@@ -136,7 +140,7 @@ export const resetSearch = (on = true) => { searchAllowed = on; };
  *   fetchImpl?: typeof fetch, signal?: AbortSignal }} options
  * @returns {Promise<string>} 화면에 남길 최종 답
  */
-export async function runTurn({ job, model, instructions, tools, getToken, callTool, onDelta, onStatus, fetchImpl = fetch, signal }) {
+export async function runTurn({ job, model, instructions, tools, getToken, callTool, onDelta, onStatus, fetchImpl = fetch, signal, ear = null }) {
   const input = [
     ...job.history.filter((m) => m.text?.trim()).map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.text })),
     { role: "user", content: userContent(job) }
@@ -148,7 +152,12 @@ export async function runTurn({ job, model, instructions, tools, getToken, callT
   let withSearch = searchAllowed;
   let refreshed = false;
   let full = "";
+  let said = [];
   for (let round = 0; round < MAX_ROUNDS; round++) {
+    // 일하는 도중에 사람이 한 말: 다음에 AI를 부를 때 함께 건넨다
+    const more = ear?.take() ?? [];
+    said.push(...more);
+    for (const say of more) input.push({ role: "user", content: userContent(say) });
     const body = { model, instructions, input, tools: withSearch ? [namespace, { type: "web_search" }] : [namespace], store: false, stream: true, ...(withReasoning ? { include: ["reasoning.encrypted_content"] } : {}) };
     let streamed = "";
     let response;
@@ -171,12 +180,14 @@ export async function runTurn({ job, model, instructions, tools, getToken, callT
       }
       throw error;
     }
+    for (const say of said) ear.heard(say.id);
+    said = [];
     const output = response.output ?? [];
     const text = textOf(output) || streamed;
     if (text) full += (full ? "\n\n" : "") + text;
     if (output.some((item) => item.type === "web_search_call")) onStatus("웹에서 찾아봤어요");
     const calls = output.filter((item) => item.type === "function_call");
-    if (!calls.length) return full;
+    if (!calls.length && !ear?.size()) return full;
     input.push(...output.filter((item) => withReasoning || item.type !== "reasoning"));
     for (const call of calls) {
       onStatus(titles.get(call.name) ?? call.name);

@@ -46,7 +46,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     send({ id, result: { turn: { id: "turn-1" } } });
     if (mode === "failed" || (mode === "expire" && process.env.ACCESS_TOKEN === "old")) return send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "failed", error: { message: "unauthorized" } } } });
     if (mode === "approval") return askNext();
+    if (mode === "steer") return; // 끼워 넣은 말이 올 때까지 일한다
     return finishTurn();
   }
+  if (method === "turn/steer") { send(params.expectedTurnId === "turn-1" ? { id, result: { turnId: "turn-1" } } : { id, error: { code: -32600, message: "no active turn" } }); return finishTurn(); }
   if (id != null && method) send({ id, error: { code: -32601, message: "unknown method" } });
 });

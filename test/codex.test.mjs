@@ -300,3 +300,9 @@ test("사진은 app-server의 image 입력으로 넘긴다(사진이 아닌 것�
   assert.deepEqual(codexImages({ images: [{ dataUrl: png }, { dataUrl: "data:text/html;base64,PGI+" }, {}] }), [{ type: "image", url: png }]);
   assert.deepEqual(codexImages({}), []);
 });
+
+test("일하는 도중에 온 말을 돌고 있는 턴에 끼워 넣고, 받았을 때만 읽은 것으로 친다", async () => {
+  const { createEar } = await import("../src/ear.mjs"); const t = setup("steer"); const ear = createEar(); const heard = []; ear.told((id) => heard.push(id)); ear.push({ id: "s1", text: "[사용자가 직접 한 말]\n손잡이 먼저" });
+  await runCodexTurn({ ...t.options, ear });
+  assert.deepEqual(t.log().find((l) => l.got?.method === "turn/steer").got.params, { threadId: "thread-new", expectedTurnId: "turn-1", input: [{ type: "text", text: "[사용자가 직접 한 말]\n손잡이 먼저" }] }); assert.deepEqual(heard, ["s1"]);
+});

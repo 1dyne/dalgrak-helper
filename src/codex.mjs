@@ -278,7 +278,7 @@ export async function codexApproval(message, { coding = null, activity = null, o
   return { error: { code: -32601, message: "not supported by this client" } };
 }
 
-async function attempt({ job, model, text, token, command, baseArgs, extraArgs = [], env = {}, activity = null, coding = null, dir, version, onDelta, onStatus, spawnImpl, platform, signal, resumeId }) {
+async function attempt({ job, model, text, token, command, baseArgs, extraArgs = [], env = {}, activity = null, coding = null, dir, version, onDelta, onStatus, spawnImpl, platform, signal, resumeId, ear = null }) {
   const server = new AppServer({ command, args: [...baseArgs, ...CODEX_PROVIDER_ARGS, ...extraArgs], cwd: dir, env: { ...process.env, ...env, ACCESS_TOKEN: token }, spawnImpl, platform });
   let streamed = "";
   let finish;
@@ -298,7 +298,7 @@ async function attempt({ job, model, text, token, command, baseArgs, extraArgs =
   };
   const abort = () => server.close();
   signal?.addEventListener("abort", abort, { once: true });
-  let timer;
+  let timer; let deaf = () => {};
   // 자식이 먼저 꺼지면 기다리던 것들을 깨운다. 정상 종료 때는 아무도 듣지 않으므로 미리 받아 둔다.
   const exited = server.exit.then((failure) => { throw failure; });
   exited.catch(() => {});
@@ -320,13 +320,19 @@ async function attempt({ job, model, text, token, command, baseArgs, extraArgs =
     timeout.catch(() => {});
     // 사진은 image 조각(url에 data URL)으로 함께 넘긴다. 모양은 app-server 프로토콜 정의(v2/TurnStartParams.json의 UserInput:
     // { type: "image", url })에서 확인했다. 실제 계정으로 돌려 보지는 못했다.
-    await Promise.race([server.request("turn/start", { threadId, input: [{ type: "text", text: text(resumed) }, ...codexImages(job)] }), timeout, exited]);
+    const started = await Promise.race([server.request("turn/start", { threadId, input: [{ type: "text", text: text(resumed) }, ...codexImages(job)] }), timeout, exited]);
+    // 일하는 도중에 사람이 한 말을 돌고 있는 턴에 끼워 넣는다(turn/steer, app-server 프로토콜 정의에서 모양을 확인했다). 받지 않으면 서버가 다음 턴으로 다시 보낸다.
+    const turnId = started?.turn?.id;
+    if (ear && turnId) deaf = ear.listen(() => {
+      for (const say of ear.take()) server.request("turn/steer", { threadId, expectedTurnId: turnId, input: [{ type: "text", text: say.text }, ...codexImages(say)] }).then(() => ear.heard(say.id), () => {});
+    });
     const done = await Promise.race([completed, timeout, exited]);
     const status = done?.turn?.status;
     return { threadId, status, streamed, resumed, error: done?.turn?.error?.message ?? done?.error?.message ?? null };
   } catch (error) {
     throw Object.assign(error instanceof TurnError ? error : new TurnError("codex_error", "Codex와 이야기하다 문제가 생겼어요."), { streamed });
   } finally {
+    deaf();
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
     server.close();
@@ -339,12 +345,12 @@ async function attempt({ job, model, text, token, command, baseArgs, extraArgs =
  * coding(coding.mjs의 openCoding이 준 것)이 있으면 그 작업 폴더에서 샌드박스를 켜고 달그락·bench 도구를 붙여 일한다.
  * 그때 만든 파일 목록은 부르는 쪽(coding.finish)이 붙인다.
  */
-export async function runCodexTurn({ job, model, instructions, getToken, callTool, onDelta, onStatus, version = "0", command = process.env.DALGRAK_CODEX_BIN || "codex", baseArgs = [], root, spawnImpl = spawn, platform = process.platform, signal, coding = null }) {
+export async function runCodexTurn({ job, model, instructions, getToken, callTool, onDelta, onStatus, version = "0", command = process.env.DALGRAK_CODEX_BIN || "codex", baseArgs = [], root, spawnImpl = spawn, platform = process.platform, signal, coding = null, ear = null }) {
   const dir = coding?.dir ?? projectDir(job, root);
   const before = coding?.before ?? snapshot(dir);
   // 이어 가는 대화에는 규칙을 다시 붙이지 않는다. 설계가 바뀌었으면 그 알림만 이번 말 앞에 붙인다.
   const text = (resumed) => (resumed ? [coding?.note ?? "", job.text].filter(Boolean).join("\n\n---\n\n") : firstMessage({ job, instructions, dir, coding }));
-  const common = { job, model, text, command, baseArgs, extraArgs: coding?.codexArgs ?? [], env: coding?.codexEnv ?? {}, activity: coding?.activity ?? null, coding, dir, version, onDelta, onStatus, spawnImpl, platform, signal };
+  const common = { job, model, text, command, baseArgs, extraArgs: coding?.codexArgs ?? [], env: coding?.codexEnv ?? {}, activity: coding?.activity ?? null, coding, dir, version, onDelta, onStatus, spawnImpl, platform, signal, ear };
   let result = await attempt({ ...common, token: await getToken(), resumeId: savedThread(job) });
   {
     if (result.threadId) saveThread(job, result.threadId);
