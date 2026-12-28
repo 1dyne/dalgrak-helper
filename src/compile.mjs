@@ -445,10 +445,11 @@ const sleep = (ms, signal) => new Promise((resolve) => { const t = setTimeout(re
  * 연결 앱이 켜져 있는 동안 도는 컴파일 고리. 대화 고리(/api/helper/poll)와 나란히 따로 돈다.
  * api.post(path, body, {signal}) → Response (연결 앱의 OAuth 토큰을 붙여 서버에 보낸다)
  */
-export async function compileLoop(api, deps, { signal, log = () => {}, backoffMs = 1000 } = {}) {
+export async function compileLoop(api, deps, { signal, log = () => {}, backoffMs = 1000, onBusy = () => {} } = {}) {
   let failures = 0;
   let named = true; // 이름표를 서버가 거절하면(옛 서버로 돌아감) 그 뒤로는 싣지 않는다
   while (!signal?.aborted) {
+    onBusy(false);
     let job = null;
     try {
       // 이름표(device): 두 대가 켜져 있으면 서버가 맡은 컴퓨터에만 일을 준다. 서버가 받을 줄 알 때만 싣는다
@@ -471,6 +472,7 @@ export async function compileLoop(api, deps, { signal, log = () => {}, backoffMs
     if (!job) continue;
     const id = typeof job.id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(job.id) ? job.id : null;
     if (!id) { log("펌웨어 만들기: 서버가 보낸 요청이 이상해서 건너뛰었어요."); continue; }
+    onBusy(true); // 만들고 결과를 보낼 때까지. 그동안에는 새 버전으로 바꾸지 않는다
     log("펌웨어 만들기 요청이 왔어요.");
     const say = async (text) => { log(text); await api.post(`/api/helper/compile/${id}`, { status: [String(text).slice(0, 200)] }).catch(() => {}); };
     const result = await compileOne(job, { ...deps, say });

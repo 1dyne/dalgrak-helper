@@ -33,7 +33,11 @@ export function compileDeps({ log = () => {} } = {}) {
   return { ...realDeps({ arduinoDir: arduinoDir(), consent, log }), disabled: () => compileSetting() === "off" };
 }
 
+let busy = false;
+/** 지금 펌웨어를 만드는 중인가. 그동안에는 새 버전으로 바꾸지 않는다 */
+export const compiling = () => busy;
+
 /** 컴파일 고리를 시작한다. 끝나면(신호가 오면) 풀리는 Promise를 돌려준다 */
 export function startCompiling({ log, signal }) {
-  return compileLoop(api, compileDeps({ log }), { signal, log }).catch((error) => log(`펌웨어 만들기를 멈췄어요: ${error?.message ?? error}`));
+  return compileLoop(api, compileDeps({ log }), { signal, log, onBusy: (value) => { busy = value; } }).catch((error) => log(`펌웨어 만들기를 멈췄어요: ${error?.message ?? error}`));
 }

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { read, write } from "./store.mjs";
 import { askWeb, webAskOn } from "./web-ask.mjs";
+import { dialogOn, nativeAsk } from "./dialog.mjs";
 
 // 사람에게 묻는 일을 한곳에 모은다: 코딩 권한을 처음 열 때의 동의, 그리고 AI가 하려는
 // 위험할 수 있는 일(허용 목록에 없는 명령, 보드에 올리기, 라이브러리 받기, 기기에 설치하기)의 확인.
@@ -30,6 +31,11 @@ let asking = Promise.resolve();
 export function askLine(question, { timeoutMs = ASK_TIMEOUT_MS, input = process.stdin, output = process.stdout, signal } = {}) {
   const run = async () => {
     if (signal?.aborted) return null;
+    // 창 없이 뒤에서 도는 중이면 운영체제의 알림 창으로 묻는다(dialog.mjs). 고른 단추를 터미널에서 친 글자로 바꿔 돌려준다.
+    if (input === process.stdin && !process.stdin.isTTY && dialogOn()) {
+      const picked = await nativeAsk({ text: question, buttons: dialogButtons(question), timeoutSec: timeoutMs / 1000, signal });
+      return picked === null ? null : ["n", "y", "a"][picked];
+    }
     const rl = createInterface({ input, output });
     rl.on("SIGINT", () => { rl.close(); process.emit("SIGINT"); });
     try { return await rl.question(`\n${question}`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) }); }
@@ -41,6 +47,9 @@ export function askLine(question, { timeoutMs = ASK_TIMEOUT_MS, input = process.
   return result;
 }
 
+/** 알림 창의 단추. 첫 단추(기본)는 언제나 거절이고, 순서는 n · y · a 다 */
+export const dialogButtons = (question) => (/y = /.test(question) ? ["안 돼요", "이번만", ...(/a = /.test(question) ? ["항상"] : [])] : /\(y\/n\)/.test(question) ? ["아니요", "예"] : ["닫기", "확인"]);
+
 export const isYes = (answer) => /^\s*(y|yes|ㅛ|네|예|응|ㅇ|ㅇㅇ)\s*$/i.test(String(answer ?? ""));
 export const isAlways = (answer) => /^\s*(a|always|ㅁ|항상)\s*$/i.test(String(answer ?? ""));
 export const isNo = (answer) => /^\s*(n|no|ㅜ|아니|아니요|아니오|안\s*돼요?|ㄴ|ㄴㄴ)\s*$/i.test(String(answer ?? ""));
@@ -49,7 +58,8 @@ export async function askYesNo(question, options) {
   const answer = await askLine(question, options);
   return answer === null ? null : isYes(answer);
 }
-export const interactive = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
+/** 사람에게 물을 수 있는가: 터미널 창이 있거나, 뒤에서 돌며 알림 창을 띄울 수 있거나 */
+export const interactive = () => Boolean(process.stdin.isTTY && process.stdout.isTTY) || dialogOn();
 
 // ── 사람에게 묻기 (달그락 화면 + 터미널) ─────────────────────────────────────
 
@@ -113,7 +123,7 @@ export const APPROVAL_LABEL_MAX = 300;
 const tell = async (onApproval, state, kind, label) => { try { await onApproval?.({ ...(webAskOn() ? { web: true } : {}), state, kind, label: String(label ?? "").replace(/\s+/g, " ").trim().slice(0, APPROVAL_LABEL_MAX) }); } catch { /* 알림이 안 가도 묻는 일은 한다 */ } };
 const CODING_LABEL = "이 컴퓨터에서 코드를 만들고 돌리기 (처음 한 번만 물어요)";
 
-const CODING_DETAIL = (root) => `${root} 아래의 프로젝트 폴더 하나에서만 파일을 만들고 고쳐요.\n지우기·인터넷으로 보내기·보드에 올리기는 그때마다 다시 여쭤봐요.`;
+export const CODING_DETAIL = (root) => `${root} 아래의 프로젝트 폴더 하나에서만 파일을 만들고 고쳐요.\n지우기·인터넷으로 보내기·보드에 올리기는 그때마다 다시 여쭤봐요.`;
 /** 화면에서 "안 돼요"를 눌렀을 때 다시 묻기까지. 화면만 보는 사람은 터미널에서 되돌릴 수 없으므로 영영 끄지 않는다 */
 export const CODING_LATER_MS = 30 * 60_000;
 
@@ -125,6 +135,8 @@ export const CODING_LATER_MS = 30 * 60_000;
  */
 // 함께 도는 여러 일이 같은 물음을 두 번 띄우지 않게, 묻는 중인 것(pending)도 이 앱 전체에서 하나만 둔다.
 const codingLater = { until: 0, pending: null };
+/** 화면에서 권한을 켰다: "조금 뒤에 다시 묻기"를 지운다 */
+export const clearCodingLater = () => { codingLater.until = 0; };
 export function makeCodingConsent({ get = codingSetting, set = setCoding, ask = confirmPerson, canAsk = canAskPerson, web = webAskOn, now = Date.now, root, later = codingLater }) {
   return async (say = async () => {}, onApproval = async () => {}) => {
     const value = get();
@@ -151,8 +163,8 @@ export function makeCodingConsent({ get = codingSetting, set = setCoding, ask = 
 }
 
 export const CODING_OFF_NOTE = {
-  off: "이 컴퓨터의 연결 앱에서 코딩 권한을 꺼 두셨어요. 그래서 파일을 만들거나 명령을 실행하지 않고 대화와 설계만 해요. 켜려면 연결 앱 창에서 `dalgrak-helper coding on`을 실행해 주세요.",
-  no_window: "연결 앱이 창 없이 켜져 있어 코딩 권한을 여쭤볼 수 없었어요. 그래서 이번에는 대화와 설계만 해요. 터미널에서 `dalgrak-helper coding on`을 한 번 실행하면 다음부터 코드 작업을 해요.",
+  off: "이 컴퓨터의 연결 앱에서 코딩 권한을 꺼 두셨어요. 그래서 파일을 만들거나 명령을 실행하지 않고 대화와 설계만 해요. 사용자가 켜고 싶다고 하면 달그락 입력창 아래의 코딩 권한 옆 [켜기]를 눌러 달라고 안내해 주세요.",
+  no_window: "연결 앱이 창 없이 켜져 있어 코딩 권한을 여쭤볼 수 없었어요. 그래서 이번에는 대화와 설계만 해요. 달그락 입력창 아래의 코딩 권한 옆 [켜기]를 누르면 다음부터 코드 작업을 해요.",
   no_answer: "코딩 권한을 물었는데 대답이 없어서 이번에는 파일을 만들거나 명령을 실행하지 않았어요. 다시 말해 주시면 한 번 더 여쭤봐요.",
   later: "사용자가 이번에는 코딩 권한을 허락하지 않았어요. 그래서 파일을 만들거나 명령을 실행하지 않고 대화와 설계만 해요. 30분쯤 뒤에 다시 말하면 달그락 화면에서 한 번 더 여쭤봐요."
 };
