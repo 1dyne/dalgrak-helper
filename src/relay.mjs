@@ -7,7 +7,7 @@ import * as openai from "./openai-auth.mjs";
 import { read, remove, write } from "./store.mjs";
 import { checkHealth } from "./health.mjs";
 import { runCodexTurn } from "./codex.mjs";
-import { CLAUDE_MODELS, claudeAvailable, isClaudeModel, rememberAnswer, runClaudeTurn, TALK_RULE } from "./claude-code.mjs";
+import { CLAUDE_MODELS, claudeAvailable, claudeLoggedIn, isClaudeModel, rememberAnswer, runClaudeTurn, TALK_RULE } from "./claude-code.mjs";
 import { codingSetting, setCoding } from "./approvals.mjs";
 import { createEar } from "./ear.mjs";
 import { openCoding } from "./coding.mjs";
@@ -23,7 +23,8 @@ import { handleShape3d, shape3dStatus } from "./shape3d.mjs";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 이 계정이 쓸 수 있는 모델 목록과, 따로 고르지 않았을 때 쓸 기본 모델 */
-export async function loadModels({ hasClaude = claudeAvailable(), hasChatgpt = openai.planEnabled() } = {}) {
+export async function loadModels({ hasChatgpt = openai.planEnabled(), hasClaude = claudeAvailable() && !(hasChatgpt && claudeLoggedIn() === false) } = {}) {
+  // hasClaude: ChatGPT를 쓰는 사람에게 로그인하지 않은 Claude를 보여 주지 않는다(먼저 보이는 것이 기본이 되어 첫 말부터 실패한다)
   const preferred = process.env.DALGRAK_MODEL || read("settings.json")?.model;
   // ChatGPT 요금제와 Claude Code 가운데 이 컴퓨터에서 쓸 수 있는 것을 모두 보여준다.
   // Claude Code가 있으면 그쪽을 먼저 보여주고 기본으로 쓴다(로그인 증표를 이 앱이 맡지 않는 쪽이 먼저다).
@@ -31,6 +32,8 @@ export async function loadModels({ hasClaude = claudeAvailable(), hasChatgpt = o
   if (!models.length) throw new TurnError("no_models", "쓸 수 있는 AI가 없어요. ChatGPT에 로그인하거나 Claude Code를 설치해주세요.");
   return { models, model: (models.find((m) => m.slug === preferred) ?? models[0]).slug };
 }
+/** 아직 쓸 AI가 없어도 켜 둔다: 사람이 달그락 화면에서 고르면 그때 이어진다 */
+export const modelsOrNone = (load = loadModels) => load().catch((error) => { if (error?.code === "no_models") return { models: [], model: null }; throw error; });
 export const pickModel = async () => (await loadModels()).model;
 
 /** 답을 만드는 방식. responses = 대화와 설계(기본), codex = 내 컴퓨터에서 코드·파일 작업 */
@@ -316,7 +319,7 @@ export async function prepare(version) {
   const tools = await dalgrak.mcp.listTools();
   // 긴 사용 규칙은 한 번 읽어 매 턴의 지침에 넣는다. 모델이 "읽으러 가는 것"에 기대지 않는다.
   const guide = tools.some((tool) => tool.name === "dalgeurak_guide") ? (await dalgrak.mcp.callTool("dalgeurak_guide", {})).text : "";
-  return { serverInstructions: init.instructions ?? "", tools: tools.filter((tool) => tool.name !== "dalgeurak_guide"), guide, version, ...(await loadModels()) };
+  return { serverInstructions: init.instructions ?? "", tools: tools.filter((tool) => tool.name !== "dalgeurak_guide"), guide, version, ...(await modelsOrNone()) };
 }
 
 /** 끌 때, 하던 일이 스스로 멈추기를 기다리는 시간 */
@@ -441,6 +444,7 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
     }
     // 서버의 도구나 규칙이 바뀌었을 수 있으니 가끔 다시 읽는다. 함께 할 때는 답을 기다리게 하지 않고 옆에서 읽는다.
     if (Date.now() - preparedAt > 30 * 60_000) { if (together) void refresh(); else await refresh(); }
+    if (!context.models.length) await refresh(); // 방금 첫 AI를 연결했다
     log(`${job.background ? `뒤에서 할 일${job.card?.title ? ` 「${job.card.title}」` : ""}` : "새 메시지"} (${job.projectName ?? "새 프로젝트"})`);
     if (together) { const now = context; const ear = (job.background || job.direct) && takes(job, "say") ? createEar() : null; if (ear) ears.set(job.id, ear);
       lanes.add(job, () => talkWork(job, now, { signal: stop.signal, ...(ear ? { ear } : {}) }).finally(() => ears.delete(job.id))); }

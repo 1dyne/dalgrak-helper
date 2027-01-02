@@ -4,7 +4,7 @@ import { claudeInstallCommand, makeAiLogin } from "../src/ai-login.mjs";
 import { claudeLogin, claudeLoginCommand } from "../src/claude-code.mjs";
 import { checkHealth } from "../src/health.mjs";
 import { homeOf } from "../src/home.mjs";
-import { helloOf } from "../src/relay.mjs";
+import { helloOf, loadModels, modelsOrNone } from "../src/relay.mjs";
 
 test("Claude를 고르면: 없으면 공식 설치를 하고(그동안 '설치 중') 로그인 화면을 연다", async () => {
   let here = false; const did = []; let finish;
@@ -51,4 +51,11 @@ test("AI마다의 상태는 서버가 받는다고 한 뒤부터만 싣는다. �
   const context = { model: null, models: [] };
   assert.equal("ais" in helloOf({ context, version: "1", features: ["home"], home }).home, false);
   assert.deepEqual(helloOf({ context, version: "1", features: ["home", "ais"], home }).home.ais, home.ais);
+});
+
+test("쓸 AI가 없어도 꺼지지 않는다. 로그인하지 않은 Claude가 기본 모델이 되지 않는다", async () => {
+  assert.deepEqual(await modelsOrNone(async () => { throw Object.assign(new Error("없음"), { code: "no_models" }); }), { models: [], model: null });
+  await assert.rejects(modelsOrNone(async () => { throw new Error("다른 오류"); }), /다른 오류/);
+  await assert.rejects(loadModels({ hasClaude: false, hasChatgpt: false }), { code: "no_models" });
+  assert.match((await loadModels({ hasClaude: true, hasChatgpt: false })).model, /^claude:/);
 });

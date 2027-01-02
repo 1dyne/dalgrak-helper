@@ -135,7 +135,7 @@ if ($env:DALGRAK_WINDOW -ne "1") {
   if ($script:helperCode -eq 0) {
     Write-Host ""
     if ($script:shortcut) { Write-Host "4/4 다 됐어요. 바탕화면에 '달그락'이 생겼어요." } else { Write-Host "4/4 다 됐어요." }
-    Write-Host "브라우저에 달그락 화면이 열리면 '연결 허용'을 눌러 주세요."
+    Write-Host "브라우저에 달그락 화면이 열리면 '허용'을 눌러 주세요."
     if ($script:setup) { Write-Host "이 창은 저절로 닫혀요."; Start-Sleep -Seconds 8; exit 0 }
     Write-Host "이 창은 닫아도 돼요."
     return

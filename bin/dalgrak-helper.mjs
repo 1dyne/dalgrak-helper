@@ -411,7 +411,7 @@ async function launch(argv) {
     const until = Date.now() + 12_000;
     while (!running({ self: -1 }) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 200));
     // 로그인한 적이 없으면 뒤에서 켜진 것이 로그인 화면을 연다. 창을 두 개 띄우지 않는다
-    if (running({ self: -1 })) { if (dalgrak.link()?.access_token) show(); if (!argv.includes("--quiet")) say(`${APP_NAME}을 켰어요. 이 창은 닫아도 돼요.${dalgrak.link()?.access_token ? "" : "\n브라우저에 달그락 화면이 열리면 '연결 허용'을 눌러 주세요."}`); return; }
+    if (running({ self: -1 })) { if (dalgrak.link()?.access_token) show(); if (!argv.includes("--quiet")) say(`${APP_NAME}을 켰어요. 이 창은 닫아도 돼요.${dalgrak.link()?.access_token ? "" : "\n브라우저에 달그락 화면이 열리면 '허용'을 눌러 주세요."}`); return; }
   }
   // 설치 파일이 본다: 뒤에서 켜지 못했으면 그 창에서 직접 켠다
   if (argv.includes("--quiet")) { process.exitCode = 3; return; }
