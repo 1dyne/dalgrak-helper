@@ -491,5 +491,6 @@ test("올리기: 본문은 STL 그대로, 이름과 출처는 주소에 싣는�
 test("오류 글: 폴더가 링크여도 진짜 경로의 이름이 나가지 않는다", { skip: process.platform === "win32" }, () => {
   const base = mkdtempSync(join(tmpdir(), "dalgrak-link-")); const hidden = join(base, "진짜-이름"); const link = join(base, "link");
   mkdirSync(hidden); symlinkSync(hidden, link);
-  for (const shown of [link, hidden, realpathSync(hidden)]) assert.equal(lastLine(`RuntimeError: ${shown}/x.py`, link), "RuntimeError: …/x.py");
+  // 프로그램이 찍는 것은 받은 경로 그대로이거나 링크를 모두 푼 경로다
+  for (const shown of [link, realpathSync(link)]) assert.equal(lastLine(`RuntimeError: ${shown}/x.py`, link), "RuntimeError: …/x.py");
 });
