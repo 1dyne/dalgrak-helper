@@ -8,7 +8,7 @@ on:
     paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/**", "assets/**", "test/**", "package.json"]
   push:
     branches: [main, "claude/**"]
-    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/**", "assets/**", "package.json"]
+    paths: ["install/**", ".github/workflows/install.yml", "bin/**", "src/**", "assets/**", "test/**", "package.json"]
 permissions:
   contents: read
 jobs:
