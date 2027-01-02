@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -486,4 +486,10 @@ test("올리기: 본문은 STL 그대로, 이름과 출처는 주소에 싣는�
   assert.equal(id, "u7");
   assert.ok(seen[0].path.startsWith("/api/projects/p%2F1/uploads?name=a+b.stl&generated="));
   assert.equal(seen[0].options.contentType, "model/stl");
+});
+
+test("오류 글: 폴더가 링크여도 진짜 경로의 이름이 나가지 않는다", { skip: process.platform === "win32" }, () => {
+  const base = mkdtempSync(join(tmpdir(), "dalgrak-link-")); const hidden = join(base, "진짜-이름"); const link = join(base, "link");
+  mkdirSync(hidden); symlinkSync(hidden, link);
+  for (const shown of [link, hidden, realpathSync(hidden)]) assert.equal(lastLine(`RuntimeError: ${shown}/x.py`, link), "RuntimeError: …/x.py");
 });

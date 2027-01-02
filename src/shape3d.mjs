@@ -7,6 +7,7 @@ import { withHeartbeat } from "./compile.mjs";
 import * as dalgrak from "./dalgrak.mjs";
 import { GlbError, glbToTriangles, meshCheck, meshNote, stlFromTriangles } from "./glb.mjs";
 import { configDir } from "./store.mjs";
+import { real } from "./guard.mjs";
 
 // 그림 한 장으로 캐릭터 3D 외형(STL)을 만든다. 만드는 일은 이 컴퓨터의 GPU에서 TripoSG가 한다.
 //   - 그림은 이 컴퓨터 밖으로 나가지 않는다. 달그락으로 올라가는 것은 결과 STL뿐이다.
@@ -420,7 +421,9 @@ export const isOutOfMemory = (text) => /CUDA out of memory|OutOfMemoryError|CUDA
 export function lastLine(text, dir = shape3dDir()) {
   const lines = String(text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   let line = lines.at(-1) ?? "";
-  for (const secret of [dir, configDir(), homedir()].filter(Boolean)) line = line.split(secret).join("…");
+  // 폴더가 링크면 오류 글에는 링크를 푼 진짜 경로가 나온다. 둘 다, 긴 것부터 지운다(짧은 것을 먼저 지우면 앞부분이 남는다)
+  const secrets = [dir, configDir(), homedir()].filter(Boolean).flatMap((path) => [path, real(path)]);
+  for (const secret of [...new Set(secrets)].sort((a, b) => b.length - a.length)) line = line.split(secret).join("…");
   return line.replace(/\s+/g, " ").slice(0, 160);
 }
 

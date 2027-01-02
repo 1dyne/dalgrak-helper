@@ -4,8 +4,7 @@ import { installedFeatures } from "./claude-code.mjs";
 import { codexCodingArgs } from "./codex.mjs";
 import { compileDeps } from "./compile-runner.mjs";
 import * as dalgrak from "./dalgrak.mjs";
-import { claudeCodingSettings, sandboxAvailable } from "./guard.mjs";
-import { relative, sep } from "node:path";
+import { claudeCodingSettings, relInside, sandboxAvailable } from "./guard.mjs";
 import { createMailbox, removeMailbox, serveMailbox } from "./mailbox.mjs";
 import { activityData, activityText, changedFiles, newActivity, projectDir, removedFiles, snapshot, syncDesign, workRoot, workspaceRules } from "./workspace.mjs";
 
@@ -39,8 +38,8 @@ const clip = (text, n) => { const s = String(text ?? "").replace(/\s+/g, " ").tr
 const openNow = new Map();
 const ROOM_WORK = { hw: "HW 달그락", hwlead: "HW 달그락", sw: "SW 달그락", me: "ME 달그락", id: "ID 달그락" };
 const mateRule = (mates) => `- 이 작업 폴더에서는 다른 달그락도 함께 일할 수 있어요${mates.length ? `. 지금 일하는 달그락: ${mates.map((m) => `${ROOM_WORK[m.job.channel] ?? "대장 달그락"}${m.job.card?.title ? ` 「${m.job.card.title}」` : ""}`).join(", ")}` : ""}. 맡은 일의 파일만 고치고, 내가 하지 않은 변경은 그 달그락의 일이니 되돌리거나 지우지 않아요. 다른 달그락의 파일이 바뀌어야 하면 고치지 말고 post_notice로 알려요.`;
-/** AI가 편집 도구로 고친 파일들(작업 폴더에서 본 경로) */
-const editedBy = (session) => new Set([...session.activity.edits].map((path) => relative(session.dir, path).split(sep).join("/")));
+/** AI가 편집 도구로 고친 파일들(작업 폴더에서 본 경로). 작업 폴더가 링크면 AI는 진짜 경로로 알려 오므로 링크를 풀어 견준다 */
+const editedBy = (session) => new Set([...session.activity.edits].map((path) => relInside(session.dir, path)).filter(Boolean));
 
 /**
  * @returns {Promise<{ off: string } | object>} 코딩 권한이 없으면 { off: AI에게 전할 말 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
@@ -120,7 +120,7 @@ test("Codex가 명령 실행 허락을 물으면: 연결 앱 창의 대답을 ac
   const yes = setup("approval");
   await runCodexTurn({ ...yes.options, coding: { ...coding(true), dir: yes.root, before: new Map(), codexArgs: [], codexEnv: {}, rules: "규칙", note: "" } });
   assert.deepEqual(replies(yes), [{ id: 901, result: { decision: "accept" } }]);
-  assert.equal(asked[0][0], "rm -rf /"); assert.equal(asked[0][1].reason, "clean up"); assert.equal(asked[0][1].cwd, yes.root);
+  assert.equal(asked[0][0], "rm -rf /"); assert.equal(asked[0][1].reason, "clean up"); assert.equal(asked[0][1].cwd, realpathSync(yes.root));
   const no = setup("approval");
   await runCodexTurn({ ...no.options, coding: { ...coding(false), dir: no.root, before: new Map(), codexArgs: [], codexEnv: {}, rules: "규칙", note: "" } });
   assert.deepEqual(replies(no), [{ id: 901, result: { decision: "decline" } }]);

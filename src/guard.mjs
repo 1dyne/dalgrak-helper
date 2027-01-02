@@ -15,7 +15,8 @@ import { dirname, isAbsolute, resolve, sep } from "node:path";
 
 // ── 경로 ────────────────────────────────────────────────────────────────────
 
-function real(path) {
+/** 링크를 모두 푼 진짜 경로. 맥의 /var는 /private/var의 링크다 */
+export function real(path) {
   let current = resolve(path);
   const tail = [];
   // 아직 없는 파일은 가장 가까운 있는 폴더까지 올라가 그 폴더의 진짜 경로를 본다.

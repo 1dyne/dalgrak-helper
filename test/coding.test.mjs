@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -88,7 +88,7 @@ test("Claude Code 코드 작업 한 턴: 작업 폴더에서 일하고, 설계�
   try { done = await coding.finish(await w.claude(coding)); } finally { coding.close(); delete process.env.FAKE_CLAUDE_CALLS; }
   const s = seen();
   // 어디서, 어떤 옵션으로
-  assert.equal(s.cwd, w.dir, "작업 폴더가 현재 폴더");
+  assert.equal(s.cwd, realpathSync(w.dir), "작업 폴더가 현재 폴더");
   assert.equal(at(s.args, "--permission-mode"), "acceptEdits"); assert.equal(at(s.args, "--permission-prompt-tool"), "mcp__bench__ask_permission");
   assert.match(at(s.args, "--session-id"), /^[0-9a-f-]{36}$/);
   assert.ok(!s.args.join(" ").includes("dalgrak-tok"), "토큰은 명령줄에 없다");
@@ -242,7 +242,7 @@ test("Codex 코드 작업: 같은 작업 폴더·같은 설계·같은 규칙, �
   } finally { coding.close(); }
   const log = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   const boot = log.find((l) => l.boot);
-  assert.equal(boot.cwd, w.dir);
+  assert.equal(boot.cwd, realpathSync(w.dir));
   assert.deepEqual(boot.args.slice(0, CODEX_PROVIDER_ARGS.length), CODEX_PROVIDER_ARGS);
   assert.ok(boot.args.includes('sandbox_mode="workspace-write"') && boot.args.includes('approval_policy="on-request"'));
   assert.ok((await world({ canAsk: false }).open("codex").then((c) => { c.close(); return c.codexArgs; })).includes('approval_policy="never"'), "창이 없으면 묻지 않게 한다");
@@ -273,4 +273,15 @@ test("Codex 코드 작업: 허락 물음이 작업대의 사람 확인으로 이
   assert.deepEqual(w.state.asked.map((q) => [q.kind, q.label]), [["command", "pip install pyserial"]]);
   assert.deepEqual(done.data.denied.map((d) => d.what), ["pip install pyserial", "sudo reboot"]);
   assert.match(done.data.denied[1].why, /^막은 명령이에요/);
+});
+
+test("작업 폴더가 링크여도, 다른 달그락이 고친 파일을 제 일로 적지 않는다", { skip: process.platform === "win32" }, async () => {
+  const w = world(); const link = join(mkdtempSync(join(tmpdir(), "dalgrak-link-")), "root"); symlinkSync(w.root, link);
+  const as = (channel) => openCoding({ job: { ...w.job, channel, background: true }, engine: "claude", deps: { ...w.deps, root: link } });
+  const hw = await as("hw"), sw = await as("sw");
+  // Claude Code는 현재 폴더를 링크를 푼 경로로 알고, 고친 파일도 그렇게 알려 온다
+  const put = (coding, name) => { const path = join(realpathSync(coding.dir), name); writeFileSync(path, name); coding.activity.edits.add(path); };
+  put(hw, "pod.ino"); put(sw, "app.html");
+  const done = await sw.finish("끝"); sw.close(); hw.close();
+  assert.deepEqual(done.data.files, ["app.html"]);
 });
