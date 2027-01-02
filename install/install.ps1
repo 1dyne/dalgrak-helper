@@ -7,7 +7,7 @@
 #   2. 연결 앱을 GitHub에서 받아 그 폴더의 app 에 풀어요. 다시 실행하면 최신으로 바뀌어요.
 #      켜져 있던 연결 앱(옛 버전도)은 먼저 끄고, 바꾸다 잘못되면 쓰던 것을 되돌려요.
 #   3. 켜는 길 두 가지를 만들어요: 달그락 화면의 "켜기"(dalgrak:// 주소, 내 계정에만 등록)와 바탕화면 바로가기.
-#      바탕화면의 '달그락'을 두 번 누르면 연결 앱을 켜고 달그락 화면을 열어요.
+#      바탕화면의 '달그락 대장간'을 두 번 누르면 연결 앱을 켜고 달그락 화면을 열어요.
 #   4. 지금 뒤에서 켜요. 이 창은 닫아도 돼요. 예전처럼 창으로 켜려면 DALGRAK_WINDOW=1
 #      컴퓨터를 켤 때 함께 켜지게 해요. 끄는 곳은 달그락 화면(설정 → AI 연결). 한 번 끄면 다시 켜지 않아요. 처음부터 막으려면 DALGRAK_AUTOSTART=0.
 #   쓸 AI(ChatGPT·Claude)는 달그락 화면에서 골라요. Claude를 고르면 그때 Claude Code를 공식 설치(claude.ai/install.ps1)로 받아요.
@@ -97,7 +97,7 @@ try {
   Invoke-Helper $node $app note-install $repo $ref
 
   # 3. 켜는 길 (못 만들어도 설치는 계속해요)
-  Write-Host "3/4 켜는 길을 만들어요 (달그락 화면의 '켜기', 바탕화면의 '달그락')"
+  Write-Host "3/4 켜는 길을 만들어요 (달그락 화면의 '켜기', 바탕화면의 '달그락 대장간')"
   Invoke-Helper $node $app register-url
   Invoke-Helper $node $app install-shortcut
   $script:shortcut = $script:helperCode -eq 0
@@ -134,7 +134,7 @@ if ($env:DALGRAK_WINDOW -ne "1") {
   Invoke-Helper $node $app launch --quiet
   if ($script:helperCode -eq 0) {
     Write-Host ""
-    if ($script:shortcut) { Write-Host "4/4 다 됐어요. 바탕화면에 '달그락'이 생겼어요." } else { Write-Host "4/4 다 됐어요." }
+    if ($script:shortcut) { Write-Host "4/4 다 됐어요. 바탕화면에 '달그락 대장간'이 생겼어요." } else { Write-Host "4/4 다 됐어요." }
     Write-Host "브라우저에 달그락 화면이 열리면 '허용'을 눌러 주세요."
     if ($script:setup) { Write-Host "이 창은 저절로 닫혀요."; Start-Sleep -Seconds 8; exit 0 }
     Write-Host "이 창은 닫아도 돼요."

@@ -10,7 +10,7 @@ import { USAGE_URL } from "../src/agent.mjs";
 import { ENGINES, engine, loadModels, serve, setEngine, setModel } from "../src/relay.mjs";
 import { claudeAvailable, claudeLoggedIn, claudeLogin, forgetClaude } from "../src/claude-code.mjs";
 import { makeAiLogin } from "../src/ai-login.mjs";
-import { APP_NAME, autostartCommands, autostartFile, binPath, calmConsole, makeShortcut, oldShortcuts, registerUrl, removeFile, shortcutFile, shortcutLink, uninstallFile, unregisterUrl, urlScheme, windowsDesktop, writeFile } from "../src/launchers.mjs";
+import { APP_NAME, autostartCommands, autostartFile, binPath, calmConsole, makeShortcut, registerUrl, removeFile, renewShortcut, shortcutFile, shortcutsOn, uninstallFile, unregisterUrl, urlScheme, windowsDesktop, writeFile } from "../src/launchers.mjs";
 import { appendLog, claimRun, clearRun, logPath, logTail, readStatus, running, sleepy, writeRun, writeStatus } from "../src/health.mjs";
 import { confirmUpdate, installInfo, makeUpdater, rollbackUpdate, setUpdate, tryingUpdate, updateSetting, writeInstallInfo } from "../src/update.mjs";
 import { dialogOn } from "../src/dialog.mjs";
@@ -88,14 +88,10 @@ async function ensureLogins({ wantChatgpt = false } = {}) {
   }
 }
 
-/** 스스로 새 버전으로 바뀐 윈도우: 바탕화면의 예전 바로가기(달그락 연결 앱)를 '달그락'으로 한 번만 바꾼다. 사람이 지운 바로가기는 다시 만들지 않는다 */
+/** 스스로 새 버전으로 바뀐 윈도우: 바탕화면의 옛 바로가기를 새 이름으로 한 번만 바꾼다 */
 function shortcutOnce() {
   if (process.platform !== "win32" || !installInfo()) return;
-  try { if (/ launch --open\s/.test(readFileSync(join(configDir(), "dalgrak-launch.bat"), "utf8"))) return; } catch { /* 아직 없다 */ }
-  try {
-    const desktopDir = windowsDesktop(), desktop = dirname(shortcutFile({ desktopDir }).path);
-    if (oldShortcuts(desktop).some((path) => existsSync(path))) makeShortcut({ configDir: configDir(), desktopDir }); else writeFile(shortcutLink({ configDir: configDir(), desktopDir }).bat);
-  } catch { /* 예전 바로가기로도 켜진다 */ }
+  try { renewShortcut({ configDir: configDir() }); } catch { /* 예전 바로가기로도 켜진다 */ }
 }
 
 async function main() {
@@ -174,7 +170,7 @@ async function main() {
     for (const [cmd, ...args] of autostartCommands({ path: auto.path }).off) spawnSync(cmd, args, { stdio: "ignore" });
     removeFile(auto);
     unregisterUrl();
-    { const desktopDir = process.platform === "win32" ? windowsDesktop() : null; removeFile(shortcutFile({ desktopDir })); if (process.platform === "win32") { const link = shortcutLink({ configDir: configDir(), desktopDir }); for (const path of [link.path, ...link.old]) removeFile({ path }); } }
+    { const file = shortcutFile({ desktopDir: process.platform === "win32" ? windowsDesktop() : null }); if (process.platform === "linux") removeFile(file); for (const path of shortcutsOn(dirname(file.path))) removeFile({ path }); }
     try { await openai.logout(); } catch { /* 지우기는 계속한다 */ }
     const config = configDir();
     const info = installInfo();
@@ -403,7 +399,7 @@ const pauseIfWindow = async () => {
  */
 async function launch(argv) {
   if (autostartByDefault({ file: autostartFile({ logDir: configDir() }) }) && !argv.includes("--quiet")) say("이제 컴퓨터를 켜면 저절로 이어져요. 끄려면 달그락 화면의 설정에서 ‘컴퓨터를 켤 때 함께 켜기’를 풀어 주세요.");
-  const open = argv.includes("--open"); // 바탕화면의 '달그락': 켠 뒤 달그락 화면을 연다
+  const open = argv.includes("--open"); // 바탕화면의 '달그락 대장간': 켠 뒤 달그락 화면을 연다
   const show = () => { if (open) openBrowser(dalgrak.homeUrl()); };
   const other = running();
   if (other && open) {

@@ -1,15 +1,18 @@
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, posix, win32 } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // 터미널 명령을 치지 않고 켜는 길: 바탕화면 바로가기와, 컴퓨터를 켤 때 함께 켜기.
 // 무엇을 어디에 쓸지는 순수 함수가 정하고(테스트한다), 실제로 쓰는 일은 맨 아래 두 함수만 한다.
 
 export const APP_NAME = "달그락 연결 앱";
-/** 윈도우 바탕화면 바로가기의 이름. 누르면 연결 앱을 켜고 달그락 화면을 연다. 0.8.4까지는 APP_NAME이었다 */
-export const SHORTCUT_NAME = "달그락";
+/** 바탕화면 바로가기의 이름(윈도우·맥). 누르면 연결 앱을 켜고 달그락 화면을 연다. 0.8.4까지는 APP_NAME, 0.9.2까지는 "달그락"이었다 */
+export const SHORTCUT_NAME = "달그락 대장간";
+/** 그 이름을 다른 바로가기가 이미 쓰고 있을 때(브라우저에서 웹을 앱으로 설치하면 같은 이름이 생긴다): 덮어쓰지 않고 이 이름으로 둔다 */
+const SPARE_NAME = "달그락 대장간 연결 앱";
+const OLD_NAMES = ["달그락", APP_NAME];
 const LABEL = "app.dalgrak.helper";
 /** 달그락 그림. 윈도우 .ico, 맥 .icns, 리눅스 .png. 윈도우는 그림을 파일 이름으로 기억해 두므로, 그림이 바뀌면 이름도 바꾼다 */
 export const iconPath = ({ platform = process.platform, bin = binPath() } = {}) => here(platform)(dirnameOf(platform)(dirnameOf(platform)(bin)), "assets", platform === "win32" ? "dalgrak-app.ico" : `dalgrak.${platform === "darwin" ? "icns" : "png"}`);
@@ -74,11 +77,11 @@ const xml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").
  * 리눅스는 이미 켜져 있으면 지금 상태와 끄는 길을 보여 준다.
  * @returns {{ path: string, content: string, mode: number }}
  */
-export function shortcutFile({ platform = process.platform, home = homedir(), node = process.execPath, bin = binPath(), env = process.env, desktopDir = null } = {}) {
+export function shortcutFile({ platform = process.platform, home = homedir(), node = process.execPath, bin = binPath(), env = process.env, desktopDir = null, name = SHORTCUT_NAME } = {}) {
   const j = here(platform);
   if (platform === "darwin") {
-    return { path: j(home, "Desktop", `${APP_NAME}.command`), mode: 0o755, content: `#!/bin/bash
-# ${APP_NAME}: 두 번 누르면 켜지고 달그락 화면이 열려요. 켜진 뒤에는 이 창을 닫아도 돼요.
+    return { path: j(desktopDir || j(home, "Desktop"), `${name}.command`), mode: 0o755, content: `#!/bin/bash
+# ${SHORTCUT_NAME}: 두 번 누르면 켜지고 달그락 화면이 열려요. 켜진 뒤에는 이 창을 닫아도 돼요.
 ${q(node)} ${q(bin)} launch --open
 code=$?
 if [ $code -ne 0 ]; then
@@ -88,7 +91,7 @@ fi
 ` };
   }
   if (platform === "win32") {
-    const desktop = j(desktopDir || j(env.USERPROFILE || home, "Desktop"), `${SHORTCUT_NAME}.bat`);
+    const desktop = j(desktopDir || j(env.USERPROFILE || home, "Desktop"), `${name}.bat`);
     return { path: desktop, mode: 0o644, content: ["@echo off", "chcp 65001 >nul", `title ${SHORTCUT_NAME}`, `${q(node)} ${q(bin)} launch --open`, "if errorlevel 1 (", "  echo.", "  echo 문제가 생겨 멈췄어요. 위 글을 확인한 뒤 아무 키나 누르면 창이 닫혀요.", "  pause >nul", ")", ""].join("\r\n") };
   }
   const desktop = env.XDG_DESKTOP_DIR || j(home, "Desktop");
@@ -105,35 +108,61 @@ Terminal=true
 /**
  * 윈도우의 바탕화면 바로가기(.lnk). .bat은 아이콘을 가질 수 없어서, 그림이 있는 바로가기가 설정 폴더의 .bat을 부르게 한다.
  * WScript.Shell은 영어 윈도우에서 한글 파일 이름을 못 쓰므로, 영어 이름으로 만든 뒤 옮긴다.
- * @returns {{ path: string, old: string[], bat: {path:string,content:string,mode:number}, script: string }} old: 예전에 바탕화면에 두던 것들. 새것을 만들면 지운다
+ * @returns {{ path: string, bat: {path:string,content:string,mode:number}, script: string }}
  */
 export function shortcutLink({ configDir, ...options }) {
   const file = shortcutFile({ ...options, platform: "win32" }), bat = win32.join(configDir, "dalgrak-launch.bat"), made = win32.join(configDir, "dalgrak-new.lnk"), path = file.path.replace(/\.bat$/, ".lnk");
-  return { path, old: [file.path, ...oldShortcuts(win32.dirname(file.path))], bat: { ...file, path: bat }, script: `$ErrorActionPreference = 'Stop'
+  return { path, bat: { ...file, path: bat }, script: `$ErrorActionPreference = 'Stop'
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut(${psq(made)})
 $s.TargetPath = ${psq(bat)}; $s.WorkingDirectory = ${psq(configDir)}; $s.IconLocation = ${psq(`${iconPath({ platform: "win32", bin: options.bin ?? binPath() })},0`)}
 $s.Save()
 Move-Item -LiteralPath ${psq(made)} -Destination ${psq(path)} -Force` };
 }
 
-/** 0.8.4까지의 바로가기 이름 */
-export const oldShortcuts = (desktop) => [".lnk", ".bat"].map((end) => win32.join(desktop, `${APP_NAME}${end}`));
+/** 이 연결 앱이 만든 바로가기인가. 이름만 보고 지우면 사람이나 브라우저가 만든 같은 이름의 것을 지울 수 있다 */
+function ours(path) {
+  try { const bytes = readFileSync(path); return ["dalgrak-launch.bat", "dalgrak-helper.mjs"].some((mark) => bytes.includes(mark) || bytes.includes(Buffer.from(mark, "utf16le"))); } catch { return false; }
+}
+/** 바탕화면에 있는, 이 연결 앱이 만든 바로가기들(옛 이름까지) */
+export function shortcutsOn(desktop, { platform = process.platform, names = [SHORTCUT_NAME, SPARE_NAME, ...OLD_NAMES] } = {}) {
+  const ends = platform === "win32" ? [".lnk", ".bat"] : platform === "darwin" ? [".command"] : [];
+  return names.flatMap((name) => ends.map((end) => join(desktop, `${name}${end}`))).filter(ours);
+}
+const desktopOf = (options) => dirnameOf(options.platform)(shortcutFile(options).path);
 
-/** 바탕화면 바로가기를 달그락 그림으로 만든다. 그림을 못 넣어도 바로가기는 남는다. 만든 곳을 돌려준다 */
+/** 바탕화면 바로가기를 달그락 그림으로 만든다. 그림을 못 넣어도 바로가기는 남는다. 옛 이름의 것은 새것을 만든 뒤 지운다. 만든 곳을 돌려준다 */
 export function makeShortcut({ platform = process.platform, configDir, desktopDir = null, run = spawnSync, ...options } = {}) {
+  const all = { ...options, platform, desktopDir }, desktop = desktopOf(all);
+  const taken = [".lnk", ".bat", ".command"].map((end) => join(desktop, `${SHORTCUT_NAME}${end}`)).some((path) => existsSync(path) && !ours(path));
+  const before = shortcutsOn(desktop, { platform });
+  const path = placeShortcut({ ...all, configDir, run, name: taken ? SPARE_NAME : SHORTCUT_NAME });
+  for (const old of before) if (old !== path) removeFile({ path: old });
+  return path;
+}
+function placeShortcut({ platform, configDir, run, ...options }) {
   if (platform === "win32") {
-    const link = shortcutLink({ ...options, configDir, desktopDir });
+    const link = shortcutLink({ ...options, configDir });
     try {
       writeFile(link.bat);
-      if (run("powershell", encoded(link.script), { stdio: "ignore", timeout: 20_000, windowsHide: true }).status === 0) { for (const path of link.old) removeFile({ path }); return link.path; }
+      if (run("powershell", encoded(link.script), { stdio: "ignore", timeout: 20_000, windowsHide: true }).status === 0) return link.path;
     } catch { /* 회사 컴퓨터의 정책 등: 아래의 예전 바로가기로 */ }
-    const path = writeFile(shortcutFile({ platform, desktopDir, ...options }));
-    for (const old of oldShortcuts(win32.dirname(path))) removeFile({ path: old });
-    return path;
+    return writeFile(shortcutFile({ platform, ...options }));
   }
-  const path = writeFile(shortcutFile({ platform, desktopDir, ...options }));
+  const path = writeFile(shortcutFile({ platform, ...options }));
   if (platform === "darwin") { try { run("osascript", ["-l", "JavaScript", "-e", MAC_ICON, iconPath({ platform, ...(options.bin ? { bin: options.bin } : {}) }), path], { stdio: "ignore", timeout: 20_000 }); } catch { /* 그림 없이 */ } }
   return path;
+}
+
+/**
+ * 스스로 새 버전으로 바뀐 윈도우: 옛 이름의 바로가기를 새 이름으로 한 번만 바꾼다. 사람이 지운 바로가기는 다시 만들지 않는다.
+ * 맥은 하지 않는다: 뒤에서 바탕화면을 만지면 접근 허락을 갑자기 묻는다. 다시 설치하면 바뀐다.
+ */
+export function renewShortcut({ configDir, findDesktop = windowsDesktop, ...options }) {
+  const bat = shortcutLink({ ...options, configDir }).bat;
+  try { if (readFileSync(bat.path, "utf8").includes(`title ${SHORTCUT_NAME}\r\n`)) return false; } catch { /* 아직 없다 */ }
+  const all = { ...options, platform: "win32", desktopDir: findDesktop() };
+  if (shortcutsOn(desktopOf(all), { platform: "win32" }).length) makeShortcut({ ...all, configDir }); else writeFile(bat);
+  return true;
 }
 const MAC_ICON = 'ObjC.import("AppKit"); function run(a) { return $.NSWorkspace.sharedWorkspace.setIconForFileOptions($.NSImage.alloc.initWithContentsOfFile(a[0]), a[1], 0); }';
 

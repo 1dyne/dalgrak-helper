@@ -81,7 +81,7 @@ jobs:
           }
           if (-not $found) { Write-Host "no shortcut on Desktop"; exit 1 }
           Write-Host $found.TargetPath $found.IconLocation
-          $name = -join [char[]](0xB2EC, 0xADF8, 0xB77D)  # 달그락
+          $name = (-join [char[]](0xB2EC, 0xADF8, 0xB77D)) + " " + (-join [char[]](0xB300, 0xC7A5, 0xAC04))  # 달그락 대장간
           if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath("Desktop")) "$name.lnk"))) { Write-Host "wrong shortcut name"; exit 1 }
           if ($found.IconLocation -notlike "*dalgrak-app.ico,0") { Write-Host "old icon"; exit 1 }
           $icon = $found.IconLocation -replace ",0$", ""
@@ -148,11 +148,13 @@ jobs:
         run: |
           $root = Join-Path $env:LOCALAPPDATA "dalgrak-helper"
           $desktop = [Environment]::GetFolderPath("Desktop")
-          $name = -join [char[]](0xB2EC, 0xADF8, 0xB77D)
-          $old = $name + " " + (-join [char[]](0xC5F0, 0xACB0)) + " " + [char]0xC571  # 달그락 연결 앱
-          Move-Item (Join-Path $desktop "$name.lnk") (Join-Path $desktop "$old.lnk")
+          $word = -join [char[]](0xB2EC, 0xADF8, 0xB77D)  # 달그락
+          $name = $word + " " + (-join [char[]](0xB300, 0xC7A5, 0xAC04))  # 달그락 대장간
+          $link = $word + " " + (-join [char[]](0xC5F0, 0xACB0)) + " " + [char]0xC571  # 달그락 연결 앱
+          Copy-Item (Join-Path $desktop "$name.lnk") (Join-Path $desktop "$link.lnk")
+          Move-Item (Join-Path $desktop "$name.lnk") (Join-Path $desktop "$word.lnk")
           & "$root\node\node.exe" "$root\app\bin\dalgrak-helper.mjs" install-shortcut
-          if (-not (Test-Path (Join-Path $desktop "$name.lnk")) -or (Test-Path (Join-Path $desktop "$old.lnk"))) { Get-ChildItem $desktop; exit 1 }
+          if (-not (Test-Path (Join-Path $desktop "$name.lnk")) -or (Test-Path (Join-Path $desktop "$word.lnk")) -or (Test-Path (Join-Path $desktop "$link.lnk"))) { Get-ChildItem $desktop; exit 1 }
       - name: 설치 파일(.bat)처럼 부르면 잘됐을 때 0, 안 됐을 때 1로 끝난다
         shell: cmd
         run: |
