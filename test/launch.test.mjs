@@ -345,3 +345,40 @@ test("새 버전이 켜지다 죽으면 쓰던 버전으로 되돌려 다시 이
     assert.equal(JSON.parse(readFileSync(join(pc.root, "update.json"), "utf8")).bad, "0.7.1");
   } finally { await pc.close(); }
 });
+
+// 바탕화면의 '달그락'(launch --open)이 여는 곳. 브라우저 자리에는 주소를 적기만 하는 가짜를 둔다.
+// 이 파일에 두는 까닭: npx 시험이 '모두 끄기'를 부른다. 다른 파일에서 나란히 돌면 그때 켜 둔 연결 앱이 꺼진다.
+const opens = async (look, what) => { const end = Date.now() + 20_000; while (Date.now() < end) { const v = look(); if (v) return v; await new Promise((r) => setTimeout(r, 50)); } throw new Error(`기다렸지만 오지 않았다: ${what}`); };
+test("바탕화면의 달그락: 허용 전에는 허용 화면을 다시 열고, 허용한 뒤에는 달그락 화면을 연다", { skip: process.platform !== "linux", timeout: 90_000 }, async () => {
+  const base = mkdtempSync(join(tmpdir(), "dalgrak-open-real-")), tools = join(base, "tools"), config = join(base, "config"), opened = join(base, "opened");
+  mkdirSync(tools); const tool = (name, body) => { writeFileSync(join(tools, name), `#!/bin/sh\n${body}\n`); chmodSync(join(tools, name), 0o755); };
+  tool("xdg-open", `echo "$1" >> "${opened}"`); tool("claude", "exit 1");
+  const urls = () => { try { return readFileSync(opened, "utf8").trim().split("\n"); } catch { return []; } };
+  const server = createServer(async (request, response) => {
+    let text = ""; for await (const chunk of request) text += chunk; const at = `http://127.0.0.1:${server.address().port}`;
+    const reply = (body) => { response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify(body)); };
+    if (request.url.startsWith("/.well-known/")) return reply({ registration_endpoint: `${at}/register`, authorization_endpoint: `${at}/authorize`, token_endpoint: `${at}/token` });
+    if (request.url === "/register") return reply({ client_id: "c" });
+    if (request.url === "/token") return reply({ access_token: "t", refresh_token: "r", expires_in: 86400 });
+    if (request.url === "/api/mcp") { const body = JSON.parse(text); return reply({ jsonrpc: "2.0", id: body.id, result: body.method === "tools/list" ? { tools: [] } : { instructions: "" } }); }
+    await new Promise((r) => setTimeout(r, 100)); return reply({ job: null, features: [] });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve)); const site = `http://127.0.0.1:${server.address().port}`;
+  const env = { ...process.env, PATH: `${tools}:${process.env.PATH}`, HOME: base, DALGRAK_HELPER_HOME: config, DALGRAK_SERVER: site, DALGRAK_KEYCHAIN: "off", DALGRAK_CLAUDE_BIN: join(tools, "claude"), DALGRAK_AUTOSTART: "0", DALGRAK_UPDATE: "off", DALGRAK_COMPILE: "off" };
+  const run = (...args) => new Promise((resolve) => { let out = ""; const child = spawn(process.execPath, [join(REPO, "bin", "dalgrak-helper.mjs"), ...args], { env, stdio: ["ignore", "pipe", "pipe"] }); child.stdout.on("data", (c) => { out += c; }); child.on("close", (code) => resolve({ code, out })); });
+  const answer = async (url, query) => { const q = new URL(url).searchParams; await fetch(`${q.get("redirect_uri")}?${new URLSearchParams({ state: q.get("state"), ...query })}`); };
+  try {
+    assert.equal((await run("launch", "--open")).code, 0);
+    await opens(() => urls().length === 1, "처음 켜면 허용 화면"); assert.match(urls()[0], /\/authorize\?/);
+    const again = await run("launch", "--open"); assert.match(again.out, /'허용'을 눌러/);
+    await opens(() => urls().length === 2, "다시 누르면 허용 화면"); assert.equal(urls()[1], urls()[0], "기다리던 것과 같은 화면이라 허용하면 이어진다");
+    // 거부했거나 시간이 지나 연결 앱이 쉬고 있을 때: 새 허용 화면을 연다
+    await answer(urls()[1], { error: "access_denied" });
+    await opens(() => /허용하지 않았어요/.test(readFileSync(join(config, "helper.log"), "utf8")), "거부를 알아챈다");
+    await run("launch", "--open"); await opens(() => urls().length === 3, "쉬던 것이 깨어나 새로 연다"); assert.match(urls()[2], /\/authorize\?/); assert.notEqual(urls()[2], urls()[0]);
+    await answer(urls()[2], { code: "ok" });
+    await opens(() => { try { return JSON.parse(readFileSync(join(config, "dalgrak.json"), "utf8")).access_token; } catch { return null; } }, "로그인이 저장된다");
+    await run("launch", "--open"); await opens(() => urls().length === 4, "달그락 화면"); assert.equal(urls()[3], `${site}/?setup=auto`);
+    await run("stop"); await run("launch", "--open"); await opens(() => urls().length === 5, "꺼져 있어도 켜고 연다"); assert.equal(urls()[4], `${site}/?setup=auto`);
+  } finally { await run("stop"); server.closeAllConnections(); server.close(); }
+});
