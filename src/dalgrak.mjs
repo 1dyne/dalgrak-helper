@@ -1,4 +1,5 @@
 import { challengeOf, listenOnce, openBrowser, random, withTimeout } from "./loopback.mjs";
+import { onOpenLogin } from "./login-nudge.mjs";
 import { read, write, remove } from "./store.mjs";
 
 // 달그락 대장간 쪽 연결. Claude 커넥터와 똑같은 OAuth와 똑같은 도구(MCP)를 쓴다.
@@ -9,6 +10,8 @@ const FILE = "dalgrak.json";
 export const DEFAULT_SERVER = "https://dalgrak.app";
 export const server = () => (process.env.DALGRAK_SERVER || read(FILE)?.server || DEFAULT_SERVER).replace(/\/+$/, "");
 export const link = () => read(FILE);
+/** 바탕화면의 '달그락'이 여는 주소. 로그인하지 않았으면 로그인으로 가고, 남은 일(AI 고르기)이 있을 때만 마법사가 열린다(웹의 lib/helper-setup.ts) */
+export const homeUrl = () => new URL("/?setup=auto", server()).href;
 
 export class DalgrakError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -31,7 +34,9 @@ export async function login({ print = console.log } = {}) {
     const url = `${meta.authorization_endpoint}?${new URLSearchParams({ response_type: "code", client_id: client.client_id, redirect_uri: listener.redirectUri, code_challenge: challengeOf(verifier), code_challenge_method: "S256", state })}`;
     print("브라우저에서 달그락 대장간 로그인 화면을 열었어요.");
     openBrowser(url);
-    const params = await withTimeout(listener.result, 5 * 60_000, "달그락 로그인을 기다리다 시간이 지났어요.");
+    // 창을 닫아 버린 사람이 바탕화면의 '달그락'을 다시 누르면 같은 화면을 다시 연다
+    const stop = onOpenLogin(() => openBrowser(url));
+    const params = await withTimeout(listener.result, 5 * 60_000, "달그락 로그인을 기다리다 시간이 지났어요.").finally(stop);
     if (params.get("state") !== state) throw new DalgrakError("state_mismatch", "로그인 시도가 서로 달라 멈췄어요.");
     if (params.get("error") || !params.get("code")) throw new DalgrakError(params.get("error") ?? "no_code", "달그락 대장간 연결을 허용하지 않았어요.");
     const tokens = await json(await fetch(meta.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", client_id: client.client_id, code: params.get("code"), redirect_uri: listener.redirectUri, code_verifier: verifier }) }));

@@ -70,16 +70,16 @@ const q = (text) => `"${String(text).replace(/"/g, '\\"')}"`;
 const xml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /**
- * 바탕화면에 둘 바로가기. 두 번 누르면 창 없이 뒤에서 켠다(launch). 윈도우는 이어서 달그락 화면을 연다(--open).
- * 맥·리눅스는 이미 켜져 있으면 지금 상태와 끄는 길을 보여 준다.
+ * 바탕화면에 둘 바로가기. 두 번 누르면 창 없이 뒤에서 켠다(launch). 윈도우와 맥은 이어서 달그락 화면을 연다(--open).
+ * 리눅스는 이미 켜져 있으면 지금 상태와 끄는 길을 보여 준다.
  * @returns {{ path: string, content: string, mode: number }}
  */
 export function shortcutFile({ platform = process.platform, home = homedir(), node = process.execPath, bin = binPath(), env = process.env, desktopDir = null } = {}) {
   const j = here(platform);
   if (platform === "darwin") {
     return { path: j(home, "Desktop", `${APP_NAME}.command`), mode: 0o755, content: `#!/bin/bash
-# ${APP_NAME}: 두 번 누르면 켜져요. 켜진 뒤에는 이 창을 닫아도 돼요.
-${q(node)} ${q(bin)} launch
+# ${APP_NAME}: 두 번 누르면 켜지고 달그락 화면이 열려요. 켜진 뒤에는 이 창을 닫아도 돼요.
+${q(node)} ${q(bin)} launch --open
 code=$?
 if [ $code -ne 0 ]; then
   echo

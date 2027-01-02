@@ -134,7 +134,7 @@ jobs:
       - name: 켜는 길의 시험
         shell: powershell
         run: |
-          & "$env:LOCALAPPDATA\dalgrak-helper\node\node.exe" --test test/launch.test.mjs test/launchers.test.mjs
+          & "$env:LOCALAPPDATA\dalgrak-helper\node\node.exe" --test test/launch.test.mjs test/launchers.test.mjs test/open-dalgrak.test.mjs
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: 켜 둔 채 다시 실행해도 된다 (켜져 있던 것을 끄고 바꾼다)
         shell: powershell

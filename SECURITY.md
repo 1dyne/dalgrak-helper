@@ -43,6 +43,7 @@
 
 - `device.json`: 이 컴퓨터의 무작위 번호(달그락 화면에서 고른 컴퓨터를 기억하는 데만 씁니다. 로그인 수단이 아닙니다).
 - `run.json`, `status.json`, `helper.log`, `inflight.json`: 뒤에서 돌 때 남기는 것. 켜져 있는 프로세스 번호, 지금 상태, 기록(1MB에서 잘라 냅니다), 답하던 일의 번호(말의 내용은 없습니다).
+- `login-open`: 달그락 로그인을 허용하기 전에 바로가기를 다시 눌렀을 때 잠깐 생기는 빈 파일. 켜져 있는 연결 앱이 보고 허용 화면을 다시 연 뒤 지웁니다. 주소나 증표는 적지 않습니다.
 - 함께 켜기 파일: macOS `~/Library/LaunchAgents/app.dalgrak.helper.plist`, Windows 시작프로그램 폴더의 `달그락 연결 앱.bat`, Linux `~/.config/autostart/dalgrak-helper.desktop`. 설치하거나 바로가기로 켤 때 생기고, 달그락 화면이나 `dalgrak-helper autostart off`로 끄면 다시 생기지 않습니다. 웹 페이지가 여는 `dalgrak://`로는 생기지 않습니다. 설치할 때부터 막으려면 `DALGRAK_AUTOSTART=0`.
 - 달그락 화면의 "켜기"를 듣는 등록(`dalgrak://`): Windows `HKCU\Software\Classes\dalgrak`와 설치 폴더의 `start.ps1`, macOS `~/Applications/달그락 켜기.app`, Linux `~/.local/share/applications/dalgrak-helper-start.desktop`. 내 계정에만 등록합니다.
 - 한 줄 설치나 `npx`(`--once` 없이)로 깔았다면 설치 폴더(`~/.dalgrak-helper`, Windows는 `%LOCALAPPDATA%\dalgrak-helper`)에 Node.js와 이 앱, 어디서 받았는지 적은 `install.json`.

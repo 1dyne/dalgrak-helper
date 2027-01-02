@@ -16,7 +16,7 @@ test("바탕화면 바로가기: 맥은 .command, 윈도우는 .bat, 리눅스�
   assert.equal(m.path, "/Users/da/Desktop/달그락 연결 앱.command");
   assert.equal(m.mode, 0o755);
   assert.match(m.content, /^#!\/bin\/bash\n/);
-  assert.match(m.content, /"\/usr\/local\/bin\/node" "\/Users\/da\/app\/bin\/dalgrak-helper\.mjs" launch\n/);
+  assert.match(m.content, /"\/usr\/local\/bin\/node" "\/Users\/da\/app\/bin\/dalgrak-helper\.mjs" launch --open\n/);
   assert.match(m.content, /아무 키나 누르면/);
   const w = shortcutFile(win);
   assert.equal(w.path, "C:\\Users\\da\\Desktop\\달그락.bat");

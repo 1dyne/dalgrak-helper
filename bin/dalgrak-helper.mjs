@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { openBrowser } from "../src/loopback.mjs";
+import { askOpenLogin, untilOpenLogin } from "../src/login-nudge.mjs";
 import * as dalgrak from "../src/dalgrak.mjs";
 import * as openai from "../src/openai-auth.mjs";
 import { USAGE_URL } from "../src/agent.mjs";
@@ -39,7 +40,7 @@ const HELP = `${APP_NAME} ${version}
   dalgrak-helper                   연결이 없으면 로그인하고, 바로 시작해요 (이 창에서. npx로 켜면 한 번 설치하고 뒤에서 켜요)
   dalgrak-helper --once            npx로 켤 때 설치하지 않고 이번만 이 창에서 켜요
   dalgrak-helper launch            창 없이 뒤에서 켜요. 바탕화면 바로가기와 달그락 화면의 "켜기"가 하는 일이에요
-                                   --open을 붙이면 달그락 화면도 열어요 (윈도우 바탕화면의 '달그락')
+                                   --open을 붙이면 달그락 화면도 열어요 (윈도우·맥의 바탕화면 바로가기)
   dalgrak-helper status            지금 연결 상태를 보여줘요
   dalgrak-helper models            쓸 수 있는 모델을 보여줘요 (ChatGPT 요금제, Claude Code)
   dalgrak-helper web on|off        Claude가 찾은 웹 페이지를 직접 열어 읽게 할지 (기본: 꺼짐, 검색만)
@@ -138,7 +139,7 @@ async function main() {
     const info = installInfo();
     if (info) { try { writeFile(uninstallFile({ root: info.root })); } catch { /* 없어도 된다 */ } }
     if (!existsSync(path)) { say("바탕화면에 바로가기를 만들지 못했어요."); process.exitCode = 1; return; }
-    say(`바탕화면에 바로가기를 만들었어요: ${path}\n두 번 누르면 ${process.platform === "win32" ? "달그락이 열려요" : `${APP_NAME}이 뒤에서 켜져요`}.`);
+    say(`바탕화면에 바로가기를 만들었어요: ${path}\n두 번 누르면 ${["win32", "darwin"].includes(process.platform) ? "달그락이 열려요" : `${APP_NAME}이 뒤에서 켜져요`}.`);
     return;
   }
   if (command === "autostart") {
@@ -318,7 +319,7 @@ async function main() {
     if (again) {
       waits = 0;
       // 뒤에서 도는 중에 브라우저가 갑자기 열리면 놀란다. 먼저 알림 창으로 알리고 연다.
-      if (background && dialogOn()) await askLine("달그락 대장간 로그인이 풀렸어요. 확인을 누르면 브라우저에서 다시 연결해요.", { timeoutMs: 24 * 60 * 60_000 });
+      if (background && dialogOn()) await untilOpenLogin((signal) => askLine("달그락 대장간 로그인이 풀렸어요. 확인을 누르면 브라우저에서 다시 연결해요.", { timeoutMs: 24 * 60 * 60_000, signal }));
       await loginAgain();
     }
     else await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, 3000 * 2 ** waits++)));
@@ -403,9 +404,13 @@ const pauseIfWindow = async () => {
 async function launch(argv) {
   if (autostartByDefault({ file: autostartFile({ logDir: configDir() }) }) && !argv.includes("--quiet")) say("이제 컴퓨터를 켜면 저절로 이어져요. 끄려면 달그락 화면의 설정에서 ‘컴퓨터를 켤 때 함께 켜기’를 풀어 주세요.");
   const open = argv.includes("--open"); // 바탕화면의 '달그락': 켠 뒤 달그락 화면을 연다
-  const show = () => { if (open) openBrowser(dalgrak.server()); };
+  const show = () => { if (open) openBrowser(dalgrak.homeUrl()); };
   const other = running();
-  if (other && open) { say("달그락을 열어요."); return show(); }
+  if (other && open) {
+    // 켜져 있지만 아직 '허용'을 안 했다: 허용 화면을 다시 열게 한다. 듣지 않으면 달그락 화면이라도 연다
+    if (!dalgrak.link()?.access_token && await askOpenLogin()) return say("브라우저에 달그락 화면이 열리면 '허용'을 눌러 주세요.");
+    say("달그락을 열어요."); return show();
+  }
   if (other) { if (!argv.includes("--quiet")) { showRunning(other); await pauseIfWindow(); } return; }
   if (startBackground()) {
     const until = Date.now() + 12_000;
@@ -478,8 +483,9 @@ async function loginAgain() {
       if (notReachable(error)) { await new Promise((resolve) => setTimeout(resolve, 15_000)); continue; }
       say(error?.message ?? "로그인하지 못했어요.");
       // 뒤에서 도는 중에는 끄지 않는다(꺼지면 다시 켜지면서 브라우저 창이 자꾸 열린다). 물을 수 있으면 묻고, 없으면 한 시간 뒤에 다시 한다.
-      if (!interactive()) { if (!background) throw error; await new Promise((resolve) => setTimeout(resolve, 60 * 60_000)); continue; }
-      const answer = await askLine(background ? "달그락 대장간에 로그인해야 해요. 확인을 누르면 브라우저가 열려요." : "준비되면 Enter를 눌러 다시 로그인해요. ", { timeoutMs: 24 * 60 * 60_000 });
+      if (!interactive()) { if (!background) throw error; await untilOpenLogin((signal) => new Promise((resolve) => { const timer = setTimeout(resolve, 60 * 60_000); signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true }); })); continue; }
+      const ask = (signal) => askLine(background ? "달그락 대장간에 로그인해야 해요. 확인을 누르면 브라우저가 열려요." : "준비되면 Enter를 눌러 다시 로그인해요. ", { timeoutMs: 24 * 60 * 60_000, signal });
+      const answer = await (background ? untilOpenLogin(ask) : ask());
       if (answer === null && !background) throw error;
     }
   }
