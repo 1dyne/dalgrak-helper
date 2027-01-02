@@ -1,6 +1,6 @@
 # 달그락 연결 앱 (dalgrak-helper)
 
-내 컴퓨터에서 돌면서, **내 ChatGPT 요금제**로 [달그락 대장간](https://dalgrak.app)의 달그락들과 대화하게 해 주는 작은 오픈소스 앱이에요.
+내 컴퓨터에서 돌면서, **내 ChatGPT 요금제나 Claude 구독**으로 [달그락 대장간](https://dalgrak.app)의 달그락들과 대화하게 해 주는 작은 오픈소스 앱이에요.
 
 이 앱을 켜 두면 달그락 대장간 화면에서(휴대폰이든 다른 PC든) 바로 대화할 수 있어요. API 키는 필요 없어요.
 
@@ -10,7 +10,15 @@ NVIDIA GPU(메모리 8GB 이상)가 있으면 그림 한 장으로 캐릭터 3D 
 
 ## 켜는 법
 
-### 한 줄로 설치하고 켜기 (추천)
+### 윈도우: 설치 파일 두 번 누르기 (추천)
+
+1. [달그락 대장간](https://dalgrak.app)에 로그인하고 설정 → AI 연결 → **설치**를 눌러 설치 파일을 받아요.
+2. 받은 파일을 두 번 눌러요. 1~2분 뒤 바탕화면에 **달그락**이 생겨요.
+3. 열린 화면에서 연결을 허용하고, 쓸 AI(ChatGPT·Claude)를 1개 이상 골라 로그인해요. Claude를 고르면 Claude Code까지 알아서 받아요.
+
+다음부터는 바탕화면의 **달그락**을 두 번 누르면 연결 앱이 켜지고 달그락 화면이 열려요.
+
+### 한 줄로 설치하고 켜기
 
 Node.js나 git이 없어도 돼요. 필요한 것은 이 한 줄이 알아서 받아요.
 
@@ -28,7 +36,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 - 관리자 권한을 쓰지 않아요. 내 계정 폴더(맥 `~/.dalgrak-helper`, 윈도우 `%LOCALAPPDATA%\dalgrak-helper`) 안에만 둬요.
 - Node.js 20 이상이 이미 있으면 그것을 쓰고, 없으면 nodejs.org에서 받아 그 폴더 안에 풀어요(받은 파일의 SHA-256을 확인해요).
-- 터미널은 이때 한 번만 열어요. 다음부터는 달그락 화면의 **켜기**를 누르거나, 바탕화면의 **달그락 연결 앱**을 두 번 누르면 창 없이 켜져요.
+- 터미널은 이때 한 번만 열어요. 다음부터는 달그락 화면의 **켜기**를 누르거나, 바탕화면의 바로가기(윈도우 **달그락**, 맥 **달그락 연결 앱**)를 두 번 누르면 창 없이 켜져요.
 - 새 버전은 스스로 받아요. 옛 버전(0.6.5까지)을 쓰고 있다면 같은 한 줄을 한 번만 다시 붙여넣어요. 켜져 있던 것은 알아서 끄고 새것으로 켜요. 지우려면 그 폴더의 "달그락 지우기"를 두 번 눌러요.
 - 무엇을 하는지는 [`install/install.sh`](install/install.sh), [`install/install.ps1`](install/install.ps1)에 그대로 있어요.
 
@@ -58,8 +66,8 @@ npx github:1dyne/dalgrak-helper
 ### 로그인하고 켜 두기
 
 1. 브라우저가 열리면 **달그락 대장간**에 로그인하고 연결을 허용해요.
-2. 이어서 **ChatGPT**에 로그인하고 "ChatGPT 요금제 사용"을 허용해요.
-3. 창에 "준비됐어요"가 뜨면 달그락 대장간 화면에서 대화를 시작해요.
+2. 달그락 화면에서 쓸 AI를 골라 로그인해요. ChatGPT와 Claude 가운데 하나만 골라도, 둘 다 골라도 돼요.
+3. 하나라도 "연결됨"이 되면 바로 대화를 시작해요.
 
 한 줄 설치로 깔았다면 연결 앱은 창 없이 뒤에서 돌아요. 설치 창은 닫아도 되고, `claude`를 따로 켤 필요도 없어요(말이 올 때마다 연결 앱이 이 컴퓨터의 Claude Code를 불러요. 로그인은 한 번만 해요). 연결이 끊기면 스스로 다시 잇고, 새 버전이 나오면 쉬는 동안 스스로 바꿔요.
 
@@ -100,7 +108,8 @@ npx github:1dyne/dalgrak-helper
 
 이 컴퓨터에 [Claude Code](https://claude.com/claude-code)가 깔려 있고 로그인돼 있으면, 달그락 화면의 모델 선택에 **Claude** 항목이 함께 떠요. 그걸 고르면 그 말은 내 Claude 구독으로 답해요.
 
-- 준비: Claude Code를 설치하고 터미널에서 `claude`를 한 번 실행해 로그인해요. 그게 전부예요.
+- 준비: 달그락 화면의 AI 고르기에서 **Claude**를 골라요. 없으면 공식 설치로 받고 로그인 화면을 열어요. 직접 하려면 Claude Code를 설치하고 터미널에서 `claude`를 한 번 실행해 로그인해요.
+- Claude의 유료 요금제(Pro·Max 등)가 있어야 해요. 무료 요금제로는 Claude Code를 쓸 수 없어요.
 - ChatGPT가 없어도 돼요. Claude Code만 있으면 이 앱은 ChatGPT 로그인을 묻지 않아요. 둘 다 쓰려면 `npx github:1dyne/dalgrak-helper connect chatgpt`.
 - 이 앱은 Claude Code를 고치지 않고, Claude 로그인에 관여하지 않으며, 로그인 정보를 읽지 않아요. 내 컴퓨터의 Claude Code를 화면 없는 모드(`claude -p`)로 실행해 달그락의 규칙과 도구(MCP)를 붙이고 말을 넘길 뿐이에요.
 - 코딩 권한을 허락하기 전에는 대화·설계 전용이에요. Claude Code의 파일 쓰기·명령 실행 도구는 꺼 두고 달그락 도구와 웹 검색만 허락하므로, 내 컴퓨터의 파일은 건드리지 않아요. 코드까지 맡기려면 아래 "코드 작업 맡기기"를 봐 주세요.
@@ -324,6 +333,7 @@ AI 요청은 내 ChatGPT 요금제 사용량에서 나가요. [ChatGPT 설정 �
 | `src/session.mjs` | 고리들이 함께 아는 것: 이 컴퓨터의 이름표, 서버가 받는 것, 포트 비키기 |
 | `src/compile-runner.mjs` | 컴파일 고리를 대화와 나란히 돌리기, 처음 한 번 묻기 |
 | `src/launchers.mjs` | 바탕화면 바로가기, 함께 켜기, 달그락 화면의 "켜기"(`dalgrak://`) 등록 |
+| `src/ai-login.mjs` | 달그락 화면에서 고른 AI 연결하기: Claude Code 설치, Claude·ChatGPT 로그인 화면 열기 |
 | `src/update.mjs` · `src/health.mjs` | 스스로 새 버전으로 바꾸고 되돌리기 · 지금 상태와 한 대만 켜기 |
 | `src/home.mjs` · `src/wishes.mjs` | 이 컴퓨터의 이름과 상태 · 달그락 화면에서 누른 일 |
 | `src/old-runs.mjs` · `src/dialog.mjs` | 켜져 있는 옛 연결 앱 찾아 끄기 · 창 없이 돌 때의 물음 창 |

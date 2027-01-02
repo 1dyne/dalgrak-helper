@@ -89,15 +89,28 @@ export function claudeLoggedIn(spawnSyncImpl = spawnSync) {
     return typeof value === "boolean" ? value : null;
   } catch { return null; }
 }
+/** 로그인 명령. visible: 윈도우에서 새 창을 띄워 연다(뒤에서 돌면 창이 없어, 브라우저가 보여 준 코드를 붙여넣을 곳이 없다) */
+export function claudeLoginCommand({ visible = false, file = bin() } = {}) {
+  if (visible) return [`start "Claude" /wait ${winArg(file)} auth login`, []];
+  return launch(["auth", "login"]);
+}
+/** 윈도우는 셸(cmd)을 거쳐 띄우므로 셸만 끄면 claude가 남는다. 딸린 것까지 끈다 */
+function endTree(child) {
+  try { if (windows && child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", timeout: 10_000, windowsHide: true }); else child.kill(); } catch { /* 끝남 */ }
+}
 /** 로그인 화면을 연다(`claude auth login`: 브라우저가 열린다). 끝날 때까지 기다린다. 로그인은 Claude Code가 하고, 이 앱은 열쇠를 보지 않는다 */
-export function claudeLogin({ spawnImpl = spawn, stdio = "inherit", timeoutMs = 10 * 60_000 } = {}) {
+export function claudeLogin({ spawnImpl = spawn, stdio = "inherit", timeoutMs = 10 * 60_000, signal, visible = false } = {}) {
   return new Promise((resolve) => {
     try {
-      const [command, rest] = launch(["auth", "login"]);
+      if (signal?.aborted) return resolve(false);
+      const [command, rest] = claudeLoginCommand({ visible });
       const child = spawnImpl(command, rest, { stdio, shell: windows, windowsHide: true });
-      const timer = setTimeout(() => { try { child.kill(); } catch { /* 끝남 */ } }, timeoutMs);
-      child.on("error", () => { clearTimeout(timer); resolve(false); });
-      child.on("close", (code) => { clearTimeout(timer); resolve(code === 0); });
+      const end = () => endTree(child);
+      const timer = setTimeout(end, timeoutMs);
+      signal?.addEventListener("abort", end, { once: true });
+      const done = (ok) => { clearTimeout(timer); signal?.removeEventListener("abort", end); resolve(ok); };
+      child.on("error", () => done(false));
+      child.on("close", (code) => done(code === 0));
     } catch { resolve(false); }
   });
 }

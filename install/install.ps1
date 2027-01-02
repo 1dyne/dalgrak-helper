@@ -7,9 +7,11 @@
 #   2. 연결 앱을 GitHub에서 받아 그 폴더의 app 에 풀어요. 다시 실행하면 최신으로 바뀌어요.
 #      켜져 있던 연결 앱(옛 버전도)은 먼저 끄고, 바꾸다 잘못되면 쓰던 것을 되돌려요.
 #   3. 켜는 길 두 가지를 만들어요: 달그락 화면의 "켜기"(dalgrak:// 주소, 내 계정에만 등록)와 바탕화면 바로가기.
-#   4. Claude Code가 없으면 공식 설치 스크립트(claude.ai/install.ps1)로 받아요. 건너뛰려면 DALGRAK_SKIP_CLAUDE=1
-#   5. 지금 뒤에서 켜요. 이 창은 닫아도 돼요. 예전처럼 창으로 켜려면 DALGRAK_WINDOW=1
+#      바탕화면의 '달그락'을 두 번 누르면 연결 앱을 켜고 달그락 화면을 열어요.
+#   4. 지금 뒤에서 켜요. 이 창은 닫아도 돼요. 예전처럼 창으로 켜려면 DALGRAK_WINDOW=1
 #      컴퓨터를 켤 때 함께 켜지게 해요. 끄는 곳은 달그락 화면(설정 → AI 연결). 한 번 끄면 다시 켜지 않아요. 처음부터 막으려면 DALGRAK_AUTOSTART=0.
+#   쓸 AI(ChatGPT·Claude)는 달그락 화면에서 골라요. Claude를 고르면 그때 Claude Code를 공식 설치(claude.ai/install.ps1)로 받아요.
+# 달그락 화면에서 받은 설치 파일(dalgrak-setup.bat)은 DALGRAK_SETUP=1로 불러요: 잘됐으면 0, 아니면 1로 끝내서 창을 닫을지 정하게 해요.
 # 지우려면 %LOCALAPPDATA%\dalgrak-helper 안의 "달그락 지우기"를 두 번 누르거나, dalgrak-helper uninstall 을 실행해요.
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -40,6 +42,7 @@ function Move-Patiently($from, $to) {
   }
 }
 
+$script:failed = $false
 try {
   New-Item -ItemType Directory -Force -Path $root | Out-Null
   $tmp = Join-Path $root ("tmp-" + [Guid]::NewGuid().ToString("N"))
@@ -52,7 +55,7 @@ try {
   if (Test-Node $own) { $node = $own }
   elseif ($env:DALGRAK_OWN_NODE -ne "1" -and $found -and (Test-Node $found.Source)) { $node = $found.Source }
   else {
-    Write-Host "1/5 Node.js를 받고 있어요 (이 폴더 안에만 둬요: $root\node)"
+    Write-Host "1/4 Node.js를 받고 있어요 (이 폴더 안에만 둬요: $root\node)"
     $base = "https://nodejs.org/dist/$nodeLine"
     $sums = (Invoke-WebRequest -UseBasicParsing "$base/SHASUMS256.txt").Content
     $line = ($sums -split "`n") | Where-Object { $_ -match " node-v[0-9.]+-win-x64\.zip\s*$" } | Select-Object -First 1
@@ -68,10 +71,10 @@ try {
     $node = $own
     if (-not (Test-Node $node)) { throw "받은 Node.js가 실행되지 않아요." }
   }
-  Write-Host "1/5 Node.js 준비됐어요 ($(& $node -v))"
+  Write-Host "1/4 Node.js 준비됐어요 ($(& $node -v))"
 
   # 2. 연결 앱
-  Write-Host "2/5 달그락 연결 앱을 받고 있어요"
+  Write-Host "2/4 달그락 연결 앱을 받고 있어요"
   $appZip = Join-Path $tmp "app.zip"
   Invoke-WebRequest -UseBasicParsing "https://codeload.github.com/$repo/zip/$ref" -OutFile $appZip
   Expand-Archive -Path $appZip -DestinationPath (Join-Path $tmp "app") -Force
@@ -94,10 +97,11 @@ try {
   Invoke-Helper $node $app note-install $repo $ref
 
   # 3. 켜는 길 (못 만들어도 설치는 계속해요)
-  Write-Host "3/5 켜는 길을 만들어요 (달그락 화면의 '켜기', 바탕화면 바로가기)"
+  Write-Host "3/4 켜는 길을 만들어요 (달그락 화면의 '켜기', 바탕화면의 '달그락')"
   Invoke-Helper $node $app register-url
   Invoke-Helper $node $app install-shortcut
-  if ($script:helperCode -ne 0) { Write-Host "바로가기는 만들지 못했어요. 달그락 화면의 '켜기'로 켜 주세요." }
+  $script:shortcut = $script:helperCode -eq 0
+  if (-not $script:shortcut) { Write-Host "바탕화면 바로가기는 만들지 못했어요. 달그락 화면의 '켜기'로 켜 주세요." }
   # 함께 켜기를 이미 골라 둔 컴퓨터면 새 버전에 맞게 파일만 다시 써요. 처음이면 아래에서 켤 때 함께 만들어요.
   $startup = [Environment]::GetFolderPath("Startup")
   if ($env:DALGRAK_AUTOSTART -eq "1" -or ($startup -and (Test-Path (Join-Path $startup "달그락 연결 앱.bat")))) { Invoke-Helper $node $app autostart on }
@@ -106,34 +110,37 @@ catch {
   Write-Host ""
   Write-Host "설치하지 못했어요: $($_.Exception.Message)"
   Write-Host "이 창의 글을 그대로 복사해 1dyne.official@gmail.com 으로 보내 주시면 도와드릴게요."
-  return
+  $script:failed = $true
 }
 finally {
   if ($tmp -and (Test-Path $tmp)) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
 }
 
-if ($env:DALGRAK_INSTALL_ONLY -eq "1") { Write-Host "설치만 하고 마쳤어요."; return }
+# 직접 연 PowerShell 창에서는 exit를 쓰지 않아요(창이 닫혀 글을 못 봐요)
+$script:setup = $env:DALGRAK_SETUP -eq "1"
+if ($script:failed) { if ($script:setup) { exit 1 }; return }
+if ($env:DALGRAK_INSTALL_ONLY -eq "1") { Write-Host "설치만 하고 마쳤어요."; if ($script:setup) { exit 0 }; return }
 
-# 4. Claude Code (내 Claude 구독으로 답하는 프로그램). 있으면 그대로 쓰고, 없으면 공식 설치 스크립트로 받아요.
-$claudeFound = (Get-Command claude -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $env:USERPROFILE ".local\bin\claude.exe")) -or (Test-Path (Join-Path $env:APPDATA "npm\claude.cmd"))
-if ($claudeFound) { Write-Host "4/5 Claude Code가 이미 있어요" }
-elseif ($env:DALGRAK_SKIP_CLAUDE -eq "1") { Write-Host "4/5 Claude Code 설치는 건너뛰어요" }
-else {
-  Write-Host "4/5 Claude Code를 받고 있어요 (claude.ai 공식 설치)"
-  try { Invoke-Expression (Invoke-RestMethod "https://claude.ai/install.ps1") *> $null; Write-Host "4/5 Claude Code 준비됐어요" }
-  catch { Write-Host "Claude Code는 받지 못했어요. 나중에 달그락 화면의 안내를 따라 주세요. 설치는 계속해요." }
+# Claude Code는 미리 받지 않아요: 달그락 화면에서 Claude를 고르면 그때 연결 앱이 받아요(src/ai-login.mjs).
+# 지금 함께 받으려면 DALGRAK_WITH_CLAUDE=1
+if ($env:DALGRAK_WITH_CLAUDE -eq "1") {
+  Write-Host "Claude Code를 받고 있어요 (claude.ai 공식 설치)"
+  try { Invoke-Expression (Invoke-RestMethod "https://claude.ai/install.ps1") *> $null }
+  catch { Write-Host "Claude Code는 받지 못했어요. 달그락 화면에서 Claude를 고르면 다시 받아요." }
 }
 
-# 5. 켜기. 지금 뒤에서 켜요. 안 되면 예전처럼 이 창에서 켜요.
+# 4. 켜기. 지금 뒤에서 켜요. 안 되면 예전처럼 이 창에서 켜요.
 if ($env:DALGRAK_WINDOW -ne "1") {
   Invoke-Helper $node $app launch --quiet
   if ($script:helperCode -eq 0) {
     Write-Host ""
-    Write-Host "5/5 다 됐어요. 이 창은 닫아도 돼요. 다음부터는 컴퓨터를 켜면 저절로 이어져요."
+    if ($script:shortcut) { Write-Host "4/4 다 됐어요. 바탕화면에 '달그락'이 생겼어요." } else { Write-Host "4/4 다 됐어요." }
     Write-Host "브라우저에 달그락 화면이 열리면 '연결 허용'을 눌러 주세요."
+    if ($script:setup) { Write-Host "이 창은 저절로 닫혀요."; Start-Sleep -Seconds 8; exit 0 }
+    Write-Host "이 창은 닫아도 돼요."
     return
   }
 }
-Write-Host "5/5 연결 앱을 켜요. 브라우저가 열리면 로그인해 주세요. 이 창은 닫지 말고 켜 두세요."
+Write-Host "4/4 연결 앱을 켜요. 브라우저가 열리면 로그인해 주세요. 이 창은 닫지 말고 켜 두세요."
 Write-Host ""
 & $node $app

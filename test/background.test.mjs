@@ -84,12 +84,12 @@ test("로그인 상태는 loggedIn만 읽는다. 알 수 없으면 null", () => 
 
 test("상태: Claude 로그인이 풀렸고 ChatGPT도 없을 때만 '로그인 필요'", () => {
   const no = () => false; const yes = () => true;
-  assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: yes, loggedIn: no }), { state: "login", what: "claude" });
-  assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: yes, loggedIn: yes }), { state: "ok" });
-  assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: yes, loggedIn: () => null }), { state: "ok" });
-  assert.deepEqual(checkHealth({ hasChatgpt: yes, hasClaude: yes, loggedIn: no }), { state: "ok" });
+  assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: yes, loggedIn: no }), { state: "login", what: "claude", ais: { claude: "login", chatgpt: "login" } });
+  assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: yes, loggedIn: yes }), { state: "ok", ais: { claude: "ok", chatgpt: "login" } });
+  assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: yes, loggedIn: () => null }), { state: "ok", ais: { claude: "ok", chatgpt: "login" } });
+  assert.deepEqual(checkHealth({ hasChatgpt: yes, hasClaude: yes, loggedIn: no }), { state: "ok", ais: { claude: "login", chatgpt: "ok" } });
   // 답할 AI가 하나도 없다: 꺼지지 않고, 화면이 설치를 안내하게 알린다
-  assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: no, loggedIn: no }), { state: "login", what: "missing" });
+  assert.deepEqual(checkHealth({ hasChatgpt: no, hasClaude: no, loggedIn: no }), { state: "login", what: "missing", ais: { claude: "missing", chatgpt: "login" } });
 });
 
 test("한 대만 켠다: 살아 있고 방금 소식을 남긴 것만 켜져 있는 것으로 본다", () => {

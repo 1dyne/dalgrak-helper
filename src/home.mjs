@@ -37,13 +37,15 @@ export const autostartOn = ({ file = autostartFile(), exists = existsSync } = {}
 /**
  * 인사에 싣는 이 컴퓨터의 상태.
  * @param {{ state: string, what?: string }} health health.mjs의 checkHealth가 준 것
- * @returns {{ id: string, name: string, autostart: boolean, ai: "ok"|"login"|"missing", installed: boolean }}
+ * @param {{ claude?: "installing"|"failed" }} [progress] 지금 하는 중인 설치(ai-login.mjs). AI마다의 상태에 덧씌운다
+ * @returns {{ id: string, name: string, autostart: boolean, ai: "ok"|"login"|"missing", installed: boolean, ais?: object }}
  */
-export function homeOf(health = { state: "ok" }) {
+export function homeOf(health = { state: "ok" }, progress = {}) {
   return {
     id: homeId(), name: homeName(), autostart: autostartOn(),
     ai: health.state !== "login" ? "ok" : health.what === "missing" ? "missing" : "login",
     // 설치 파일로 깐 것인가: 그래야 화면의 "켜기"로 켤 수 있고, 새 버전으로 스스로 바뀐다
-    installed: installInfo() !== null
+    installed: installInfo() !== null,
+    ...(health.ais ? { ais: { ...health.ais, ...progress } } : {})
   };
 }

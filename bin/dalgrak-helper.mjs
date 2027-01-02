@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { openBrowser } from "../src/loopback.mjs";
 import * as dalgrak from "../src/dalgrak.mjs";
 import * as openai from "../src/openai-auth.mjs";
 import { USAGE_URL } from "../src/agent.mjs";
 import { ENGINES, engine, loadModels, serve, setEngine, setModel } from "../src/relay.mjs";
 import { claudeAvailable, claudeLoggedIn, claudeLogin, forgetClaude } from "../src/claude-code.mjs";
-import { APP_NAME, autostartCommands, autostartFile, binPath, calmConsole, makeShortcut, registerUrl, removeFile, shortcutFile, shortcutLink, uninstallFile, unregisterUrl, urlScheme, windowsDesktop, writeFile } from "../src/launchers.mjs";
+import { makeAiLogin } from "../src/ai-login.mjs";
+import { APP_NAME, autostartCommands, autostartFile, binPath, calmConsole, makeShortcut, oldShortcuts, registerUrl, removeFile, shortcutFile, shortcutLink, uninstallFile, unregisterUrl, urlScheme, windowsDesktop, writeFile } from "../src/launchers.mjs";
 import { appendLog, claimRun, clearRun, logPath, logTail, readStatus, running, sleepy, writeRun, writeStatus } from "../src/health.mjs";
 import { confirmUpdate, installInfo, makeUpdater, rollbackUpdate, setUpdate, tryingUpdate, updateSetting, writeInstallInfo } from "../src/update.mjs";
 import { dialogOn } from "../src/dialog.mjs";
@@ -37,6 +39,7 @@ const HELP = `${APP_NAME} ${version}
   dalgrak-helper                   연결이 없으면 로그인하고, 바로 시작해요 (이 창에서. npx로 켜면 한 번 설치하고 뒤에서 켜요)
   dalgrak-helper --once            npx로 켤 때 설치하지 않고 이번만 이 창에서 켜요
   dalgrak-helper launch            창 없이 뒤에서 켜요. 바탕화면 바로가기와 달그락 화면의 "켜기"가 하는 일이에요
+                                   --open을 붙이면 달그락 화면도 열어요 (윈도우 바탕화면의 '달그락')
   dalgrak-helper status            지금 연결 상태를 보여줘요
   dalgrak-helper models            쓸 수 있는 모델을 보여줘요 (ChatGPT 요금제, Claude Code)
   dalgrak-helper web on|off        Claude가 찾은 웹 페이지를 직접 열어 읽게 할지 (기본: 꺼짐, 검색만)
@@ -84,12 +87,13 @@ async function ensureLogins({ wantChatgpt = false } = {}) {
   }
 }
 
-/** 스스로 새 버전으로 바뀐 윈도우: 바탕화면의 예전 .bat을 달그락 그림이 있는 바로가기로 한 번만 바꾼다. 사람이 지운 바로가기는 다시 만들지 않는다 */
-function iconOnce() {
-  if (process.platform !== "win32" || !installInfo() || existsSync(join(configDir(), "dalgrak-launch.bat"))) return;
+/** 스스로 새 버전으로 바뀐 윈도우: 바탕화면의 예전 바로가기(달그락 연결 앱)를 '달그락'으로 한 번만 바꾼다. 사람이 지운 바로가기는 다시 만들지 않는다 */
+function shortcutOnce() {
+  if (process.platform !== "win32" || !installInfo()) return;
+  try { if (/ launch --open\s/.test(readFileSync(join(configDir(), "dalgrak-launch.bat"), "utf8"))) return; } catch { /* 아직 없다 */ }
   try {
-    const desktopDir = windowsDesktop(), old = shortcutFile({ desktopDir });
-    if (existsSync(old.path)) makeShortcut({ configDir: configDir(), desktopDir }); else writeFile(shortcutLink({ configDir: configDir(), desktopDir }).bat);
+    const desktopDir = windowsDesktop(), desktop = dirname(shortcutFile({ desktopDir }).path);
+    if (oldShortcuts(desktop).some((path) => existsSync(path))) makeShortcut({ configDir: configDir(), desktopDir }); else writeFile(shortcutLink({ configDir: configDir(), desktopDir }).bat);
   } catch { /* 예전 바로가기로도 켜진다 */ }
 }
 
@@ -133,7 +137,8 @@ async function main() {
     const path = makeShortcut({ configDir: configDir(), desktopDir: process.platform === "win32" ? windowsDesktop() : null });
     const info = installInfo();
     if (info) { try { writeFile(uninstallFile({ root: info.root })); } catch { /* 없어도 된다 */ } }
-    say(`바탕화면에 바로가기를 만들었어요: ${path}\n두 번 누르면 ${APP_NAME}이 뒤에서 켜져요.`);
+    if (!existsSync(path)) { say("바탕화면에 바로가기를 만들지 못했어요."); process.exitCode = 1; return; }
+    say(`바탕화면에 바로가기를 만들었어요: ${path}\n두 번 누르면 ${process.platform === "win32" ? "달그락이 열려요" : `${APP_NAME}이 뒤에서 켜져요`}.`);
     return;
   }
   if (command === "autostart") {
@@ -168,7 +173,7 @@ async function main() {
     for (const [cmd, ...args] of autostartCommands({ path: auto.path }).off) spawnSync(cmd, args, { stdio: "ignore" });
     removeFile(auto);
     unregisterUrl();
-    { const desktopDir = process.platform === "win32" ? windowsDesktop() : null; removeFile(shortcutFile({ desktopDir })); if (process.platform === "win32") removeFile(shortcutLink({ configDir: configDir(), desktopDir })); }
+    { const desktopDir = process.platform === "win32" ? windowsDesktop() : null; removeFile(shortcutFile({ desktopDir })); if (process.platform === "win32") { const link = shortcutLink({ configDir: configDir(), desktopDir }); for (const path of [link.path, ...link.old]) removeFile({ path }); } }
     try { await openai.logout(); } catch { /* 지우기는 계속한다 */ }
     const config = configDir();
     const info = installInfo();
@@ -281,22 +286,22 @@ async function main() {
   if (!background) log("이 창을 켜 둔 동안 달그락 대장간(어느 기기에서든)에서 대화할 수 있어요.");
   // 화면의 "켜기" 등록이 지워졌으면(또는 옛 설치라 없으면) 조용히 다시 해 둔다
   if (installInfo() && !existsSync(urlScheme().check)) registerUrl();
-  iconOnce();
+  shortcutOnce();
   const updater = makeUpdater({ current: version, log });
+  const aiLogin = makeAiLogin({ log, background });
   const onWish = makeWishes({
-    log, loginChatgpt: () => openai.login({ print: log }),
-    loginClaude: async () => { loginAsk?.abort(); await claudeLogin({ stdio: background ? "ignore" : "inherit" }); forgetClaude(); },
+    log, loginChatgpt: () => { loginAsk?.abort(); return aiLogin.chatgpt(); }, loginClaude: () => { loginAsk?.abort(); return aiLogin.claude(); },
     autostart: (on) => { noteAutostart(on); const file = autostartFile({ logDir: configDir() }); if (on) writeFile(file); else removeFile(file); },
     stop: async () => quit()
   });
-  const onLink = (link, state) => { const before = readStatus(); if (before?.link !== link || before?.state !== state) writeStatus({ link, state, version, background }); linked = link === "connected"; if (linked) { const changed = confirmUpdate({ version }); if (changed) log(`${changed.from}에서 ${changed.to}로 바뀌었어요.`); } };
+  const onLink = (link, state) => { const before = readStatus(); if (before?.link !== link || before?.state !== state) writeStatus({ link, state, version, background }); linked = link === "connected"; if (linked && state === "ok") rememberAi(); if (linked) { const changed = confirmUpdate({ version }); if (changed) log(`${changed.from}에서 ${changed.to}로 바뀌었어요.`); } };
   // 로그인이 풀려도 앱을 끄지 않는다. 그 자리에서 브라우저를 다시 열어 이어 간다.
   let waits = 0;
   for (;;) {
     let again = true;
     // 펌웨어 컴파일은 대화와 나란히 따로 돈다(답을 만드는 동안에도 컴파일할 수 있게).
     const compiling = noCompile ? null : startCompiling({ log, signal: stop.signal });
-    try { await serve({ version, log, signal: stop.signal, updater, onLink, onWish, homeImpl: homeOf, busyImpl: compilingNow, onNeedLogin: (health) => void askAiLogin(health, log) }); if (quitting) process.exit(0); return; }
+    try { await serve({ version, log, signal: stop.signal, updater, onLink, onWish, homeImpl: (health) => homeOf(health, aiLogin.progress()), busyImpl: compilingNow, onNeedLogin: (health) => void askAiLogin(health, log) }); if (quitting) process.exit(0); return; }
     catch (error) {
       // 새 버전으로 바꿨다: 감시자가 새 코드로 다시 켠다.
       if (quitting) process.exit(0);
@@ -397,16 +402,21 @@ const pauseIfWindow = async () => {
  */
 async function launch(argv) {
   if (autostartByDefault({ file: autostartFile({ logDir: configDir() }) }) && !argv.includes("--quiet")) say("이제 컴퓨터를 켜면 저절로 이어져요. 끄려면 달그락 화면의 설정에서 ‘컴퓨터를 켤 때 함께 켜기’를 풀어 주세요.");
+  const open = argv.includes("--open"); // 바탕화면의 '달그락': 켠 뒤 달그락 화면을 연다
+  const show = () => { if (open) openBrowser(dalgrak.server()); };
   const other = running();
+  if (other && open) { say("달그락을 열어요."); return show(); }
   if (other) { if (!argv.includes("--quiet")) { showRunning(other); await pauseIfWindow(); } return; }
   if (startBackground()) {
     const until = Date.now() + 12_000;
     while (!running({ self: -1 }) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 200));
-    if (running({ self: -1 })) { if (!argv.includes("--quiet")) say(`${APP_NAME}을 켰어요. 이 창은 닫아도 돼요.${dalgrak.link()?.access_token ? "" : "\n브라우저에 달그락 화면이 열리면 '연결 허용'을 눌러 주세요."}`); return; }
+    // 로그인한 적이 없으면 뒤에서 켜진 것이 로그인 화면을 연다. 창을 두 개 띄우지 않는다
+    if (running({ self: -1 })) { if (dalgrak.link()?.access_token) show(); if (!argv.includes("--quiet")) say(`${APP_NAME}을 켰어요. 이 창은 닫아도 돼요.${dalgrak.link()?.access_token ? "" : "\n브라우저에 달그락 화면이 열리면 '연결 허용'을 눌러 주세요."}`); return; }
   }
   // 설치 파일이 본다: 뒤에서 켜지 못했으면 그 창에서 직접 켠다
   if (argv.includes("--quiet")) { process.exitCode = 3; return; }
   say("뒤에서 켜지 못해 이 창에서 켜요. 이 창은 닫지 말고 켜 두세요.\n");
+  if (dalgrak.link()?.access_token) show();
   return supervise(["start"]);
 }
 
@@ -428,9 +438,14 @@ function startBackground() {
 
 /** AI 로그인이 필요해졌을 때: 한 번 묻고, 좋다고 하면 Claude Code의 로그인 화면(브라우저)을 연다 */
 let askingLogin = false;
+/** 이 컴퓨터에서 AI가 한 번이라도 연결된 적이 있는가 */
+const aiOnce = () => readSetting("settings.json")?.aiReady === true;
+const rememberAi = () => { if (!aiOnce()) writeSetting("settings.json", { ...(readSetting("settings.json") ?? {}), aiReady: true }); };
 let loginAsk = null; // 화면에서 로그인을 눌렀으면 이 컴퓨터에 떠 있는 물음은 거둔다
 async function askAiLogin(health, log) {
   if (askingLogin || health?.what !== "claude" || !interactive()) return;
+  // 방금 설치한 사람은 달그락 화면의 마법사에서 쓸 AI를 고르는 중이다. 여기서 Claude 창을 띄우면 헷갈린다
+  if (background && !aiOnce()) return;
   askingLogin = true;
   loginAsk = new AbortController();
   const signal = loginAsk.signal;

@@ -290,6 +290,8 @@ export const codingState = (setting = codingSetting()) => (setting === "on" || s
 const OS_NAME = { win32: "Windows", darwin: "macOS", linux: "Linux" };
 export const newDevice = ({ now = Date.now(), platform = process.platform, arch = process.arch } = {}) => ({ id: randomUUID(), startedAt: now, label: `${OS_NAME[platform] ?? platform} ${arch}`.slice(0, 60) });
 
+/** AI마다의 상태를 모르는 서버는 모르는 칸이 있는 인사를 통째로 거절한다 */
+const withoutAis = ({ ais, ...home }) => home;
 export function helloOf({ context, version, features = [], account = openai.account()?.email, coding = codingSetting(), shape3d = null, device = null, running = [], state = null, home = null }) {
   return {
     model: context.model, version,
@@ -303,7 +305,7 @@ export function helloOf({ context, version, features = [], account = openai.acco
     // 연결 앱의 상태 한 가지(health.mjs): ok · login · updating. 화면의 작은 표시가 이것을 읽는다.
     ...(state && Array.isArray(features) && features.includes("state") ? { state } : {}),
     // 이 컴퓨터(home.mjs): 여러 대 가운데 고를 수 있게 하는 이름, 함께 켜기와 AI 로그인의 상태.
-    ...(home && Array.isArray(features) && features.includes("home") ? { home } : {}),
+    ...(home && Array.isArray(features) && features.includes("home") ? { home: features.includes("ais") ? home : withoutAis(home) } : {}),
     // 그림으로 외형 만들기를 이 컴퓨터에서 할 수 있는지. GPU는 이름과 메모리 크기만 싣는다. 이것도 서버가 받는다고 한 뒤부터만.
     ...(Array.isArray(features) && features.includes("shape3d") && shape3d?.state ? { shape3d: { state: shape3d.state, ...(shape3d.gpu ? { gpu: { name: String(shape3d.gpu.name).slice(0, 80), vramMb: shape3d.gpu.vramMb ?? null } } : {}), ...(shape3d.reason ? { reason: String(shape3d.reason).slice(0, 300) } : {}) } } : {})
   };
@@ -405,11 +407,13 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
 
   let health = { state: "ok" }; let healthAt = 0;
   const look = () => {
-    const before = health.state;
+    const before = health.state; const had = health.ais;
     try { health = healthImpl() ?? { state: "ok" }; } catch { health = { state: "ok" }; }
     healthAt = Date.now();
     if (health.state === "login" && before !== "login") { log("AI에 로그인돼 있지 않아요. 로그인하면 바로 이어져요."); try { onNeedLogin(health); } catch { /* 알리지 못해도 계속 */ } }
     if (health.state === "ok" && before === "login") { log("로그인됐어요."); void refresh(); }
+    // 이미 쓰던 AI가 있는데 하나를 더 연결했다(또는 풀렸다): 모델 목록을 다시 읽는다
+    else if (had && health.ais && ["claude", "chatgpt"].some((key) => (had[key] === "ok") !== (health.ais[key] === "ok"))) void refresh();
   };
   look();
 
@@ -443,18 +447,20 @@ export async function serve({ version, log = console.log, signal, call = dalgrak
     else await talkWork(job, context);
   };
   // 사람이 화면에서 누른 부탁. 기다리지 않는다(묻는 동안에도 말에 답한다). 끝나면 상태를 다시 본다.
-  let lastWish = null;
+  let lastWish = null; let loggingIn = 0;
   const wishFor = (wish) => {
     if (!onWish || !wish?.id || wish.id === lastWish) return;
     lastWish = wish.id;
-    void (async () => { try { await onWish(wish); } catch (error) { log(`화면에서 누른 일을 하지 못했어요: ${error?.message ?? error}`); } if (/^login_/.test(wish.kind)) look(); })();
+    const login = /^login_/.test(wish.kind); if (login) loggingIn++;
+    void (async () => { try { await onWish(wish); } catch (error) { log(`화면에서 누른 일을 하지 못했어요: ${error?.message ?? error}`); } if (login) { loggingIn--; look(); } })();
   };
 
   try {
     while (!signal?.aborted) {
       try {
         // 로그인이 필요한 동안에는 1분마다 다시 본다. 사람이 로그인하면 저절로 풀린다.
-        if (health.state === "login" && Date.now() - healthAt > 60_000) look();
+        // 화면에서 로그인을 눌러 둔 동안에는 더 자주 본다(로그인은 됐는데 연 프로그램이 안 끝나는 일이 있다).
+        if ((health.state === "login" || loggingIn) && Date.now() - healthAt > (loggingIn ? 10_000 : 60_000)) look();
         const shape3d = features.includes("shape3d") ? await Promise.resolve(shape3dStatusImpl()).catch(() => ({ state: "unknown" })) : null;
         const greeting = (state, now) => helloOf({ context, version, features, shape3d, device, running: now, state, home: features.includes("home") ? homeImpl(health) : null });
         const hello = { ...greeting(health.state, lanes.ids()), ...(greeted ? {} : { wait: false }) };

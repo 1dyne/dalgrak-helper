@@ -23,7 +23,7 @@ async function json(response) {
 export async function login({ print = console.log } = {}) {
   const base = server();
   const meta = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
-  const listener = await listenOnce({ path: "/callback", ports: [1466, 1467, 0] });
+  const listener = await listenOnce({ path: "/callback", ports: [1466, 1467, 0], next: new URL("/?setup=ai", base).href });
   try {
     const client = await json(await fetch(meta.registration_endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "달그락 연결 앱", redirect_uris: [listener.redirectUri], token_endpoint_auth_method: "none" }) }));
     const state = random();

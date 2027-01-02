@@ -80,7 +80,7 @@ export const account = () => read(FILE);
 export const planEnabled = (saved = account()) => !!saved?.access_token && saved.scopes?.includes(PLAN_SCOPE);
 
 /** 브라우저를 열어 ChatGPT로 로그인한다. 이미 등록한 계정이면 그 등록을 다시 쓴다. */
-export async function login({ print = console.log } = {}) {
+export async function login({ print = console.log, signal } = {}) {
   const saved = account();
   const state = random();
   const nonce = random();
@@ -105,7 +105,10 @@ export async function login({ print = console.log } = {}) {
   print("브라우저에서 ChatGPT 로그인 화면을 열었어요. 열리지 않으면 연결 앱을 다시 실행해주세요.");
   openBrowser(url);
   let params;
-  try { params = await withTimeout(listener.result, 5 * 60_000, "로그인을 기다리다 시간이 지났어요. 다시 시도해주세요."); }
+  // signal: 사람이 단추를 다시 눌렀다. 이 시도는 거두고 새로 연다
+  const again = new Promise((_, reject) => { const stop = () => reject(new AuthError("again", "로그인 화면을 새로 열어요.")); if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true }); });
+  again.catch(() => {});
+  try { params = await withTimeout(Promise.race([listener.result, again]), 5 * 60_000, "로그인을 기다리다 시간이 지났어요. 다시 시도해주세요."); }
   finally { listener.close(); }
   if (params.get("state") !== state) throw new AuthError("state_mismatch", "로그인 시도가 서로 달라 멈췄어요. 다시 시도해주세요.");
   if (params.get("error")) throw new AuthError(params.get("error"), params.get("error") === "access_denied" ? "ChatGPT 요금제 사용을 허용하지 않아 연결하지 않았어요." : "ChatGPT 로그인이 끝나지 않았어요.");

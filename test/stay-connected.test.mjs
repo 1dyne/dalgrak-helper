@@ -43,8 +43,8 @@ test("윈도우 바로가기는 OneDrive로 옮겨진 진짜 바탕화면에 만
   assert.equal(found, real);
   assert.equal(windowsDesktop(() => ({ status: 1, stdout: "" })), null);
   const win = { platform: "win32", home: "C:\\Users\\da", node: "n", bin: "b", env: {} };
-  assert.equal(shortcutFile({ ...win, desktopDir: found }).path, `${real}\\달그락 연결 앱.bat`);
-  assert.equal(shortcutFile(win).path, "C:\\Users\\da\\Desktop\\달그락 연결 앱.bat");
+  assert.equal(shortcutFile({ ...win, desktopDir: found }).path, `${real}\\달그락.bat`);
+  assert.equal(shortcutFile(win).path, "C:\\Users\\da\\Desktop\\달그락.bat");
 });
 
 test("빠른 편집 끄기는 윈도우의 창에서만 한다", () => {

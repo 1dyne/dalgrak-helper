@@ -19,9 +19,9 @@ test("바탕화면 바로가기: 맥은 .command, 윈도우는 .bat, 리눅스�
   assert.match(m.content, /"\/usr\/local\/bin\/node" "\/Users\/da\/app\/bin\/dalgrak-helper\.mjs" launch\n/);
   assert.match(m.content, /아무 키나 누르면/);
   const w = shortcutFile(win);
-  assert.equal(w.path, "C:\\Users\\da\\Desktop\\달그락 연결 앱.bat");
+  assert.equal(w.path, "C:\\Users\\da\\Desktop\\달그락.bat");
   assert.match(w.content, /^@echo off\r\nchcp 65001 >nul\r\n/);
-  assert.match(w.content, /"C:\\Program Files\\nodejs\\node\.exe" "C:\\app\\bin\\dalgrak-helper\.mjs" launch\r\n/);
+  assert.match(w.content, /"C:\\Program Files\\nodejs\\node\.exe" "C:\\app\\bin\\dalgrak-helper\.mjs" launch --open\r\n/);
   assert.match(w.content, /pause >nul/);
   const l = shortcutFile(linux);
   assert.equal(l.path, "/home/da/Desktop/dalgrak-helper.desktop");
@@ -31,10 +31,10 @@ test("바탕화면 바로가기: 맥은 .command, 윈도우는 .bat, 리눅스�
 
 test("바로가기에 달그락 그림이 있다: 윈도우는 .lnk가 .bat을 부르고, 안 되면 예전 .bat으로 남는다", { skip: process.platform === "win32" }, () => {
   const link = shortcutLink({ ...win, configDir: "C:\\Users\\da\\.config\\dalgrak-helper" });
-  assert.equal(link.path, "C:\\Users\\da\\Desktop\\달그락 연결 앱.lnk"); assert.equal(link.old, "C:\\Users\\da\\Desktop\\달그락 연결 앱.bat");
-  assert.match(link.script, /IconLocation = 'C:\\app\\assets\\dalgrak\.ico,0'/); assert.match(link.script, /TargetPath = 'C:\\Users\\da\\\.config\\dalgrak-helper\\dalgrak-launch\.bat'/); assert.equal(link.bat.content, shortcutFile(win).content);
+  assert.equal(link.path, "C:\\Users\\da\\Desktop\\달그락.lnk"); assert.deepEqual(link.old, ["달그락.bat", "달그락 연결 앱.lnk", "달그락 연결 앱.bat"].map((name) => `C:\\Users\\da\\Desktop\\${name}`));
+  assert.match(link.script, /IconLocation = 'C:\\app\\assets\\dalgrak-app\.ico,0'/); assert.match(link.script, /TargetPath = 'C:\\Users\\da\\\.config\\dalgrak-helper\\dalgrak-launch\.bat'/); assert.equal(link.bat.content, shortcutFile(win).content);
   assert.match(shortcutFile(linux).content, /Icon=\/opt\/app\/assets\/dalgrak\.png\n/);
-  for (const platform of ["win32", "darwin", "linux"]) assert.ok(statSync(iconPath({ platform: "linux" }).replace(/png$/, platform === "win32" ? "ico" : platform === "darwin" ? "icns" : "png")).size > 1000);
+  for (const platform of ["win32", "darwin", "linux"]) assert.ok(statSync(iconPath({ platform: "linux" }).replace(/\.png$/, platform === "win32" ? "-app.ico" : platform === "darwin" ? ".icns" : ".png")).size > 1000);
   const home = mkdtempSync(join(tmpdir(), "dalgrak-icon-")), ran = []; const path = makeShortcut({ ...mac, home, run: (...a) => { ran.push(a); throw new Error("막힘"); } });
   assert.equal(ran[0][0], "osascript"); assert.equal(ran[0][1].at(-1), path); assert.match(ran[0][1].at(-2), /assets\/dalgrak\.icns$/); assert.ok(statSync(path).size);
 });

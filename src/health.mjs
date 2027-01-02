@@ -18,15 +18,16 @@ const LOG_FILE = "helper.log";
 const LOG_MAX = 512 * 1024;
 
 /**
- * 지금 답할 수 있는가.
- * @returns {{ state: "ok"|"login", what?: "claude"|"missing" }}
+ * 지금 답할 수 있는가. AI 하나라도 되면 ok다.
+ * ais: AI마다의 상태. 화면의 마법사가 이것을 보고 "연결됨"을 그린다. claude: ok · login · missing(Claude Code가 없음), chatgpt: ok · login
+ * @returns {{ state: "ok"|"login", what?: "claude"|"missing", ais: { claude: string, chatgpt: string } }}
  */
 export function checkHealth({ hasClaude = claudeAvailable, loggedIn = claudeLoggedIn, hasChatgpt = () => openai.planEnabled() } = {}) {
-  if (hasChatgpt()) return { state: "ok" };
-  // Claude Code도 ChatGPT도 없다: 답할 AI가 없다. 끄지 않고 켜 둔 채 화면이 할 일 하나를 알리게 한다.
-  if (!hasClaude()) return { state: "login", what: "missing" };
-  // 알 수 없으면(옛 Claude Code) 된다고 본다. 안 되면 그 턴의 실패가 알려 준다.
-  return loggedIn() === false ? { state: "login", what: "claude" } : { state: "ok" };
+  // 로그인 여부를 알 수 없으면(옛 Claude Code) 된다고 본다. 안 되면 그 턴의 실패가 알려 준다.
+  const ais = { claude: !hasClaude() ? "missing" : loggedIn() === false ? "login" : "ok", chatgpt: hasChatgpt() ? "ok" : "login" };
+  if (ais.chatgpt === "ok" || ais.claude === "ok") return { state: "ok", ais };
+  // 답할 AI가 없다. 끄지 않고 켜 둔 채 화면이 할 일을 알리게 한다.
+  return { state: "login", what: ais.claude === "missing" ? "missing" : "claude", ais };
 }
 
 /** link: connected(서버와 이어짐) · reconnecting(닿지 않아 다시 잇는 중) · signed_out(달그락 로그인이 풀림) */

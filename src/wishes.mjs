@@ -33,12 +33,15 @@ export function makeWishes({ log = () => {}, ask = confirmPerson, web = webAskOn
       autostart(true); log("컴퓨터를 켤 때 함께 켜지게 했어요."); return "on";
     },
     async autostart_off() { autostart(false); log("컴퓨터를 켤 때 함께 켜지지 않게 했어요."); return "off"; },
-    async login_claude() { log("Claude 로그인 화면을 열어요. 브라우저에서 로그인해 주세요."); await loginClaude(); return "opened"; },
-    async login_chatgpt() { log("ChatGPT 연결 화면을 열어요. 브라우저에서 허용해 주세요."); await loginChatgpt(); return "opened"; },
+    // Claude Code가 없으면 공식 설치부터 한다(ai-login.mjs)
+    async login_claude() { return (await loginClaude()) ?? "opened"; },
+    async login_chatgpt() { return (await loginChatgpt()) ?? "opened"; },
     async stop() { log("달그락 화면에서 껐어요."); await stop(); return "stopped"; }
   };
   return async (wish) => {
     if (!WISHES.includes(wish?.kind)) { log("달그락 화면에서 온 부탁을 이 버전은 알지 못해요."); return "unknown"; }
+    // 로그인은 다시 누르면 새로 연다: 브라우저 창을 닫아 버렸을 수 있다
+    if (/^login_/.test(wish.kind)) return run[wish.kind]();
     if (doing.has(wish.kind)) return "busy"; // 같은 단추를 여러 번 눌러도 한 번만 묻는다
     doing.add(wish.kind);
     try { return await run[wish.kind](); } finally { doing.delete(wish.kind); }
